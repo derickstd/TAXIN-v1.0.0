@@ -1,0 +1,131 @@
+{% extends 'base.html' %}
+{% block title %}Salary{% endblock %}
+{% block nav_salary %}active{% endblock %}
+{% block breadcrumbs %}
+<li><a href="{% url 'billing:list' %}">Finance</a></li>
+<li class="active" aria-current="page">Salary</li>
+{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h4 class="page-title"><i class="fas fa-money-check-dollar"></i>Employee Pay</h4>
+    <span class="text-muted fs-sm">Salary, allowance, and task commission entries from expenses and branch daily ledgers.</span>
+  </div>
+  <a href="{% url 'expenses:create' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Log Expense</a>
+</div>
+
+<div class="stats-grid" style="margin-bottom:1rem">
+  <div class="kpi"><div class="kpi-label">Salary</div><div class="kpi-value" style="font-size:1.1rem">UGX {{ salary_total|floatformat:0|intcomma }}</div></div>
+  <div class="kpi gold"><div class="kpi-label">Allowances</div><div class="kpi-value" style="font-size:1.1rem">UGX {{ allowance_total|floatformat:0|intcomma }}</div></div>
+  <div class="kpi"><div class="kpi-label">Commissions</div><div class="kpi-value" style="font-size:1.1rem">UGX {{ commission_total|floatformat:0|intcomma }}</div></div>
+  <div class="kpi red"><div class="kpi-label">Total employee expenses</div><div class="kpi-value" style="font-size:1.1rem">UGX {{ total|floatformat:0|intcomma }}</div></div>
+</div>
+
+<section class="record-filter-toolbar record-filter-toolbar--compact" aria-label="Salary report filters">
+  <form method="get" class="record-filter-toolbar__form" data-filter-toolbar>
+    <label class="record-filter-toolbar__field">
+      <span>Employee</span>
+      <select name="employee" class="form-select s2" data-ph="Filter by employee">
+        <option value="">All employees</option>
+        {% for employee in employees %}
+        <option value="{{ employee.pk }}" {% if employee.pk|stringformat:"s" == employee_filter %}selected{% endif %}>
+          {{ employee.get_full_name|default:employee.username }}
+        </option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="record-filter-toolbar__field">
+      <span>From</span>
+      <input type="date" name="start_date" value="{{ start_date }}" class="form-control">
+    </label>
+    <label class="record-filter-toolbar__field">
+      <span>To</span>
+      <input type="date" name="end_date" value="{{ end_date }}" class="form-control">
+    </label>
+    <div class="record-filter-toolbar__actions">
+      <button type="submit" class="btn btn-primary" data-filter-submit><i class="fas fa-filter"></i><span>Apply</span></button>
+      <a href="{% url 'expenses:salary' %}" class="btn btn-outline"><i class="fas fa-rotate-left"></i><span>Reset</span></a>
+    </div>
+  </form>
+</section>
+
+<div class="card-box card-compact mt-3">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
+    <div>
+      <h5 class="mb-1">Estimated pay — {{ estimate_month }}</h5>
+      <p class="text-muted fs-sm mb-0">
+        Salary estimates use configured monthly pay or this month's branch accumulation.
+        Commission estimates include all currently Handled &amp; Paid tasks because task completion dates aren't recorded.
+        Commission recorded amounts and balances cover those tasks across all dates.
+      </p>
+    </div>
+  </div>
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th>Employee</th>
+          <th>Branch</th>
+          <th>Est. salary</th>
+          <th>Salary recorded this month</th>
+          <th>Est. salary balance</th>
+          <th>Est. commission</th>
+          <th>Commission recorded</th>
+          <th>Est. commission balance</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for estimate in pay_estimates %}
+        <tr>
+          <td>{{ estimate.employee.get_full_name|default:estimate.employee.username }}</td>
+          <td>{{ estimate.branch.name }}</td>
+          <td class="ugx" style="white-space:nowrap">{{ estimate.salary_estimate|floatformat:0|intcomma }}</td>
+          <td class="ugx" style="white-space:nowrap">{{ estimate.salary_recorded|floatformat:0|intcomma }}</td>
+          <td class="ugx" style="white-space:nowrap">{{ estimate.salary_balance|floatformat:0|intcomma }}</td>
+          {% if estimate.commission_error %}
+          <td colspan="3"><span class="text-danger">{{ estimate.commission_error }}</span></td>
+          {% else %}
+          <td class="ugx" style="white-space:nowrap">{{ estimate.commission_estimate|floatformat:0|intcomma }}</td>
+          <td class="ugx" style="white-space:nowrap">{{ estimate.commission_recorded|floatformat:0|intcomma }}</td>
+          <td class="ugx" style="white-space:nowrap">{{ estimate.commission_balance|floatformat:0|intcomma }}</td>
+          {% endif %}
+        </tr>
+        {% empty %}
+        <tr><td colspan="8"><div class="empty-state"><p>No salary or commission settings are configured for these employees.</p></div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card-box card-compact mt-3">
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>Date</th><th>Employee</th><th>Branch</th><th>Type</th><th>Category</th><th>Description</th><th>Amount</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        {% for expense in expenses %}
+        <tr>
+          <td style="white-space:nowrap">{{ expense.date }}</td>
+          <td>{{ expense.employee.get_full_name|default:expense.employee.username }}</td>
+          <td>{{ expense.branch.name|default:"—" }}</td>
+          <td>{{ expense.compensation_type }}</td>
+          <td>{{ expense.category }}</td>
+          <td>{{ expense.description|truncatechars:50 }}</td>
+          <td class="ugx" style="white-space:nowrap">{{ expense.amount|floatformat:0|intcomma }}</td>
+          <td>{{ expense.status }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="8"><div class="empty-state"><i class="fas fa-money-check-dollar"></i><p>No employee pay entries match these filters.</p></div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% include "components/pagination_controls.html" %}
+{% endblock %}
+{% block extra_js %}
+<script>$(document).ready(function(){$('.s2').select2({theme:'bootstrap-5',width:'100%',allowClear:true,placeholder:function(){return $(this).data('ph')||'Search…';}});});</script>
+{% endblock %}

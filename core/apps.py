@@ -7,29 +7,6 @@ class CoreConfig(AppConfig):
 
     def ready(self):
         import core.audit_signals  # noqa: F401
-        import os
-        import sys
-
-        # Skip scheduler startup during manage.py checks and other non-server commands.
-        if (
-            'check' in sys.argv or 'migrate' in sys.argv
-            or 'makemigrations' in sys.argv or 'test' in sys.argv
-        ):
-            return
-
-        # Prevent double-start in Django's auto-reloader (dev) and in manage.py commands
-        if os.environ.get('RUN_MAIN') == 'true' or not os.environ.get('DJANGO_SETTINGS_MODULE'):
-            return
-        # In production (gunicorn/waitress) RUN_MAIN is not set — start normally
-        # In dev runserver the reloader sets RUN_MAIN='true' on the child process — skip parent
-        if os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
-            return
-
-        try:
-            self._start_scheduler()
-        except Exception as e:
-            import logging
-            logging.getLogger(__name__).warning(f"Scheduler not started: {e}")
 
     def _start_scheduler(self):
         from apscheduler.schedulers.background import BackgroundScheduler
@@ -100,6 +77,7 @@ class CoreConfig(AppConfig):
 
         scheduler.start()
         log.info("✅ Taxin scheduler started — 7 jobs registered")
+        return scheduler
 
 
 def _mark_overdue_invoices():

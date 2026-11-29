@@ -7,8 +7,25 @@ from django.utils import timezone
 from billing.models import (
     BranchDailySummary, BranchDailyTransaction, OtherIncome, Payment,
 )
-from expenses.models import Expense, ExpenseCategory
+from expenses.models import EmployeeCompensation, Expense, ExpenseCategory
+from expenses.payroll import employee_payable_amount, payroll_employee_queryset
+from core.branch_access import scope_queryset
+from core.models import User
+from services.models import JobCard
 from .models import BranchAccountTransfer, BranchBalanceSheetEntry
+
+
+class BranchCategorySelectionField(forms.ChoiceField):
+    def valid_value(self, value):
+        return (
+            super().valid_value(value)
+            or value in dict(BranchDailyTransaction.CATEGORY)
+        )
+
+
+class ExpenseCategorySelectionField(forms.ChoiceField):
+    def valid_value(self, value):
+        return super().valid_value(value) or str(value).isdigit()
 
 
 class BranchDailySummaryForm(forms.ModelForm):
@@ -59,11 +76,25 @@ class BranchDailySummaryForm(forms.ModelForm):
 
 
 class BranchDailyTransactionForm(forms.ModelForm):
+    category = BranchCategorySelectionField(required=True)
+    expense_category = ExpenseCategorySelectionField(required=False)
+    employee = forms.ModelChoiceField(
+        queryset=User.objects.none(), required=False, widget=forms.HiddenInput,
+    )
+    compensation_type = forms.ChoiceField(
+        choices=[('', 'Select salary, allowance, or commission...')]
+        + BranchDailyTransaction.COMPENSATION_TYPE,
+        required=False,
+        widget=forms.RadioSelect,
+    )
+
     class Meta:
         model = BranchDailyTransaction
         fields = [
             'branch', 'business_date', 'direction', 'category',
-            'expense_category', 'description', 'account', 'amount', 'reference',
+            'expense_category', 'employee', 'compensation_type', 'job_card',
+            'description',
+            'account', 'amount', 'reference',
         ]
         widgets = {
             'business_date': forms.DateInput(attrs={'type': 'date'}),
@@ -84,7 +115,7 @@ class BranchDailyTransactionForm(forms.ModelForm):
 
     def __init__(
         self, *args, branches, expense_only=False,
-        require_branch_selection=False, **kwargs,
+        require_branch_selection=False, user=None, **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self.expense_only = expense_only
@@ -92,6 +123,38 @@ class BranchDailyTransactionForm(forms.ModelForm):
         for field in self.fields.values():
             field.widget.attrs['class'] = 'form-control'
         self.fields['branch'].queryset = branches.filter(external_reporting=True)
+        branch_id = (
+            self.data.get(self.add_prefix('branch'))
+            if self.is_bound
+            else self.initial.get('branch') or self.instance.branch_id
+        )
+        selected_branch = self.fields['branch'].queryset.filter(
+            pk=getattr(branch_id, 'pk', branch_id) or None,
+        ).first()
+        employees = (
+            payroll_employee_queryset(user, branch=selected_branch).order_by(
+                'first_name', 'last_name', 'username',
+            ) if user else User.objects.none()
+        )
+        self.fields['employee'].queryset = employees
+        job_cards = JobCard.objects.select_related('assigned_to', 'branch')
+        if selected_branch:
+            job_cards = job_cards.filter(branch=selected_branch)
+        else:
+            job_cards = scope_queryset(user, job_cards) if user else job_cards.none()
+        self.fields['job_card'].queryset = job_cards
+        self.fields['job_card'].required = False
+        self.fields['job_card'].widget.attrs.update({
+            'class': 'form-control s2',
+            'data-ph': 'Select job card for commission...',
+        })
+        employee_choices = [
+            (
+                f'employee:{employee.pk}',
+                employee.get_full_name() or employee.username,
+            )
+            for employee in employees
+        ]
         if expense_only:
             expense_categories = ExpenseCategory.objects.filter(is_active=True)
             if self.instance.pk and self.instance.expense_category_id:
@@ -99,10 +162,19 @@ class BranchDailyTransactionForm(forms.ModelForm):
                     Q(is_active=True) | Q(pk=self.instance.expense_category_id),
                 )
             self.fields['expense_category'].queryset = expense_categories.order_by('name')
+            category_choices = [
+                (f'category:{category.pk}', category.name)
+                for category in self.fields['expense_category'].queryset
+            ]
+            self.fields['expense_category'].choices = [
+                ('', 'Select a category or employee...'),
+                ('Expense categories', category_choices),
+                ('Employees', employee_choices),
+            ]
             self.fields['expense_category'].required = not self.instance.pk
             self.fields['expense_category'].widget.attrs.update({
                 'class': 'form-control s2',
-                'data-ph': 'Search expense categories…',
+                'data-ph': 'Search categories or employees...',
             })
             self.fields['direction'].widget = forms.HiddenInput()
             self.fields['category'].widget = forms.HiddenInput()
@@ -113,16 +185,40 @@ class BranchDailyTransactionForm(forms.ModelForm):
             })
         else:
             self.fields.pop('expense_category')
-        categories = list(self.fields['category'].choices)
+        categories = list(BranchDailyTransaction.CATEGORY)
         if expense_only:
             categories = [
                 choice for choice in categories
                 if BranchDailyTransaction.CATEGORY_DIRECTIONS.get(choice[0]) == 'outflow'
             ]
         self.fields['category'].choices = [
-            ('', 'Select a category'),
-            *categories,
+            ('', 'Select a category or employee...'),
+            ('Transaction categories', [
+                (f'category:{value}', label) for value, label in categories
+            ]),
+            ('Employees', employee_choices),
         ]
+        self.fields['category'].widget.attrs.update({
+            'class': 'form-control s2',
+            'data-ph': 'Search categories or employees...',
+        })
+        if expense_only:
+            self.fields['category'].choices = [
+                ('operating_expense', 'Operating expense'),
+            ]
+        if self.instance.pk:
+            if self.instance.employee_id:
+                selection = f'employee:{self.instance.employee_id}'
+                if expense_only:
+                    self.initial['expense_category'] = selection
+                else:
+                    self.initial['category'] = selection
+            elif self.instance.expense_category_id and expense_only:
+                self.initial['expense_category'] = (
+                    f'category:{self.instance.expense_category_id}'
+                )
+            elif not expense_only:
+                self.initial['category'] = f'category:{self.instance.category}'
         if (
             not require_branch_selection
             and not self.is_bound
@@ -145,9 +241,130 @@ class BranchDailyTransactionForm(forms.ModelForm):
 
     def clean_category(self):
         category = self.cleaned_data['category']
+        if category.startswith('employee:'):
+            self.selected_employee = self._get_employee(category)
+            return 'operating_expense'
+        if category.startswith('category:'):
+            category = category.split(':', 1)[1]
+        if category not in dict(BranchDailyTransaction.CATEGORY):
+            raise forms.ValidationError('Select a valid transaction category.')
         if self.expense_only and category != 'operating_expense':
             raise forms.ValidationError('Branch expenses must be recorded as operating expenses.')
         return category
+
+    def clean_expense_category(self):
+        selected = self.cleaned_data.get('expense_category')
+        if not selected:
+            return None
+        if selected.startswith('employee:'):
+            self.selected_employee = self._get_employee(selected)
+            return None
+        if selected.startswith('category:'):
+            selected = selected.split(':', 1)[1]
+        try:
+            return self.fields['expense_category'].queryset.get(
+                pk=int(selected),
+            )
+        except (ValueError, ExpenseCategory.DoesNotExist) as exc:
+            raise forms.ValidationError('Select an active expense category.') from exc
+
+    def _get_employee(self, value):
+        try:
+            return self.fields['employee'].queryset.get(
+                pk=int(value.split(':', 1)[1]),
+            )
+        except (ValueError, User.DoesNotExist) as exc:
+            raise forms.ValidationError('Select an available employee.') from exc
+
+    def clean(self):
+        cleaned_data = super().clean()
+        employee = getattr(self, 'selected_employee', None)
+        cleaned_data['employee'] = employee
+        compensation_type = cleaned_data.get('compensation_type')
+        if employee and not compensation_type:
+            self.add_error(
+                'compensation_type',
+                'Choose salary, allowance, or commission for this employee.',
+            )
+        elif compensation_type and not employee:
+            self.add_error(
+                'employee',
+                'Select an employee for this compensation payment.',
+            )
+        if employee:
+            if cleaned_data.get('direction') != 'outflow':
+                self.add_error(
+                    'direction',
+                    'Employee pay must be recorded as money out.',
+                )
+            cleaned_data['category'] = 'operating_expense'
+            cleaned_data['expense_category'] = None
+            try:
+                compensation = employee.compensation_config
+            except EmployeeCompensation.DoesNotExist:
+                compensation = None
+            if (
+                compensation_type == 'salary' and compensation
+                and compensation.salary_mode == 'percentage'
+                and not cleaned_data.get('branch')
+            ):
+                self.add_error(
+                    'branch',
+                    'A branch is required to calculate percentage-based salary.',
+                )
+            if compensation_type == 'commission':
+                job_card = cleaned_data.get('job_card')
+                if not job_card:
+                    if 'job_card' not in self.errors:
+                        self.add_error(
+                            'job_card',
+                            'Select the job card for this commission payment.',
+                        )
+                elif job_card.assigned_to_id != employee.pk:
+                    self.add_error(
+                        'job_card',
+                        'The selected job card is not assigned to this employee.',
+                    )
+                elif (
+                    job_card.branch_id
+                    and cleaned_data.get('branch')
+                    and job_card.branch_id != cleaned_data['branch'].pk
+                ):
+                    self.add_error(
+                        'job_card',
+                        'The selected job card belongs to a different branch.',
+                    )
+                else:
+                    try:
+                        commission_due = employee_payable_amount(
+                            employee,
+                            cleaned_data.get('branch'),
+                            cleaned_data['business_date'],
+                            'commission',
+                            job_card=job_card,
+                            exclude_ledger_transaction_id=self.instance.pk,
+                        )
+                    except ValueError as exc:
+                        self.add_error('job_card', str(exc))
+                    else:
+                        amount = cleaned_data.get('amount')
+                        if amount is not None and amount > commission_due:
+                            self.add_error(
+                                'amount',
+                                'Commission payment exceeds the unpaid amount for this job card.',
+                            )
+        if self.expense_only:
+            cleaned_data['category'] = 'operating_expense'
+            if (
+                not employee
+                and not cleaned_data.get('expense_category')
+                and not self.instance.pk
+            ):
+                self.add_error(
+                    'expense_category',
+                    'Select an expense category or employee.',
+                )
+        return cleaned_data
 
 
 class LedgerPaymentEditForm(forms.ModelForm):

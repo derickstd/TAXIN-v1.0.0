@@ -301,6 +301,9 @@ body[data-theme="dark"] .floating-transfer-button { color:#fff; }
         <a href="{% url 'billing:create' %}"  class="sb-link" title="New Invoice"><i class="fas fa-file-medical"></i><span class="sb-lbl">New Invoice</span></a>
         <a href="{% url 'billing:aging' %}"   class="sb-link" title="Aging Report"><i class="fas fa-chart-bar"></i><span class="sb-lbl">Aging Report</span></a>
         <a href="{% url 'billing:bad_debts' %}" class="sb-link" title="Bad Debts Report"><i class="fas fa-file-medical-alt"></i><span class="sb-lbl">Bad Debts Report</span></a>
+        {% if user.is_manager_or_admin %}
+        <a href="{% url 'expenses:salary' %}" class="sb-link {% block nav_salary %}{% endblock %}" title="Salary"><i class="fas fa-money-check-dollar"></i><span class="sb-lbl">Salary</span></a>
+        {% endif %}
         {% if not external_reporting_workspace %}
         <a href="{% url 'expenses:list' %}"   class="sb-link {% block nav_exp %}{% endblock %}" title="Expenses"><i class="fas fa-receipt"></i><span class="sb-lbl">Expenses</span></a>
         {% endif %}

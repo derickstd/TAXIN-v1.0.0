@@ -469,6 +469,7 @@ def _ledger_edit_form(record_type, request, record):
             data,
             instance=record,
             branches=_ledger_accessible_branches(request.user),
+            user=request.user,
             expense_only=(
                 record.direction == 'outflow'
                 and record.category == 'operating_expense'
@@ -715,13 +716,14 @@ def _branch_daily_ledger(request, expense_only=False):
         if requested_direction in dict(BranchDailyTransaction.DIRECTION):
             initial['direction'] = requested_direction
         if requested_category in dict(BranchDailyTransaction.CATEGORY):
-            initial['category'] = requested_category
+            initial['category'] = f'category:{requested_category}'
     open_transaction_modal = request.GET.get('open') == 'transaction' or request.method == 'POST'
     if request.method == 'POST':
         form = BranchDailyTransactionForm(
             request.POST, branches=external_branches,
             expense_only=expense_only,
             require_branch_selection=can_manage_transactions,
+            user=request.user,
         )
         if form.is_valid():
             branch = form.cleaned_data['branch']
@@ -752,6 +754,7 @@ def _branch_daily_ledger(request, expense_only=False):
             initial=initial, branches=external_branches,
             expense_only=expense_only,
             require_branch_selection=can_manage_transactions,
+            user=request.user,
         )
 
     if selected_branch:

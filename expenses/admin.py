@@ -1,5 +1,9 @@
 from django.contrib import admin
-from .models import Expense, ExpenseCategory, ExpenseApprovalSettings
+from .models import (
+    EmployeeBranchPayTerms, EmployeeCompensation,
+    EmployeeServiceCommissionRate, Expense, ExpenseCategory,
+    ExpenseApprovalSettings,
+)
 
 
 @admin.register(ExpenseCategory)
@@ -11,13 +15,19 @@ class ExpenseCategoryAdmin(admin.ModelAdmin):
 
 @admin.register(Expense)
 class ExpenseAdmin(admin.ModelAdmin):
-    list_display = ['expense_date', 'category', 'description', 'amount', 'status', 'paid_by', 'approved_by']
+    list_display = [
+        'expense_date', 'category', 'employee', 'compensation_type',
+        'description', 'amount', 'status', 'paid_by', 'approved_by',
+    ]
     list_filter = ['status', 'category', 'expense_date', 'payment_method']
     search_fields = ['description', 'reference', 'paid_by__username']
     readonly_fields = ['created_at', 'created_by']
     fieldsets = (
         ('Basic Info', {
-            'fields': ('expense_date', 'category', 'description', 'amount', 'payment_method')
+            'fields': (
+                'expense_date', 'category', 'employee', 'compensation_type',
+                'description', 'amount', 'payment_method',
+            )
         }),
         ('Attachments & Billability', {
             'fields': ('receipt_upload', 'is_billable', 'reference')
@@ -32,6 +42,41 @@ class ExpenseAdmin(admin.ModelAdmin):
             'fields': ('status', 'is_reimbursed', 'created_by', 'created_at')
         }),
     )
+
+
+@admin.register(EmployeeCompensation)
+class EmployeeCompensationAdmin(admin.ModelAdmin):
+    list_display = ['employee', 'salary_amount', 'allowance_amount', 'updated_at']
+    search_fields = ['employee__username', 'employee__first_name', 'employee__last_name']
+    readonly_fields = ['updated_at']
+
+
+@admin.register(EmployeeBranchPayTerms)
+class EmployeeBranchPayTermsAdmin(admin.ModelAdmin):
+    list_display = [
+        'employee', 'branch', 'salary_mode', 'salary_amount',
+        'salary_percentage', 'allowance_amount', 'updated_at',
+    ]
+    list_filter = ['branch', 'salary_mode']
+    search_fields = [
+        'employee__username', 'employee__first_name', 'employee__last_name',
+        'branch__name',
+    ]
+    readonly_fields = ['updated_at']
+
+
+@admin.register(EmployeeServiceCommissionRate)
+class EmployeeServiceCommissionRateAdmin(admin.ModelAdmin):
+    list_display = [
+        'employee', 'branch', 'service_type', 'rate_mode', 'rate',
+        'is_active', 'updated_at',
+    ]
+    list_filter = ['branch', 'rate_mode', 'is_active']
+    search_fields = [
+        'employee__username', 'employee__first_name', 'employee__last_name',
+        'branch__name', 'service_type__name',
+    ]
+    readonly_fields = ['updated_at']
 
 
 @admin.register(ExpenseApprovalSettings)

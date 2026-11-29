@@ -100,7 +100,7 @@
         {% endif %}
         <div{% if expense_only %} class="branch-expense-field"{% endif %}>
           {% if expense_only %}
-          <label class="form-label" for="{{ form.expense_category.id_for_label }}">Expense category <span class="req">*</span></label>
+          <label class="form-label" for="{{ form.expense_category.id_for_label }}">Category or employee <span class="req">*</span></label>
           <div class="quick-payment-select-row branch-expense-category-row">
             {{ form.expense_category }}
             <button class="btn btn-outline quick-payment-add-button" type="button"
@@ -115,6 +115,30 @@
           {{ form.category }}
           {% for error in form.category.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
           {% endif %}
+        </div>
+        {{ form.employee }}
+        <div id="ledgerCompensationTypeField" {% if not form.employee.value %}hidden{% endif %}>
+          <span class="form-label">Payment type <span class="req">*</span></span>
+          <div class="d-flex gap-3 flex-wrap" role="radiogroup" aria-label="Salary, allowance, or commission">
+            {% for value,label in form.fields.compensation_type.choices %}
+            {% if value %}
+            <label style="display:flex;align-items:center;gap:.45rem;cursor:pointer">
+              <input type="radio" name="compensation_type" value="{{ value }}"
+                     {% if form.compensation_type.value == value %}checked{% endif %}>
+              <span>{{ label }}</span>
+            </label>
+            {% endif %}
+            {% endfor %}
+          </div>
+          {% for error in form.compensation_type.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+          {% for error in form.employee.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+          <div id="ledgerPayableAmountHint" class="form-hint" role="status" aria-live="polite"></div>
+        </div>
+        <div class="field-span-2" id="ledgerCommissionJobCardField"
+             {% if form.compensation_type.value != 'commission' %}hidden{% endif %}>
+          <label class="form-label" for="{{ form.job_card.id_for_label }}">Job card <span class="req">*</span></label>
+          {{ form.job_card }}
+          {% for error in form.job_card.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
         </div>
         <div class="field-span-2">
           <label class="form-label" for="{{ form.description.id_for_label }}">Description <span class="req">*</span></label>
@@ -333,6 +357,7 @@
   var directionsElement = document.getElementById('ledgerCategoryDirections');
   var directionField = document.getElementById('id_direction');
   var categoryField = document.getElementById('id_category');
+  var expenseCategoryField = document.getElementById('id_expense_category');
   if (
     directionsElement
     && directionField
@@ -343,7 +368,8 @@
     var categoryDirections = JSON.parse(directionsElement.textContent);
     function filterCategories(){
       Array.prototype.forEach.call(categoryField.options, function(option){
-        var requiredDirection = categoryDirections[option.value];
+        var optionValue = option.value.replace(/^category:/, '');
+        var requiredDirection = categoryDirections[optionValue];
         var allowed = !requiredDirection || requiredDirection === directionField.value;
         option.hidden = !allowed;
         option.disabled = !allowed;
@@ -410,7 +436,7 @@
             return;
           }
           categorySelect.add(new Option(
-            response.category.name, response.category.id, true, true,
+            response.category.name, 'category:' + response.category.id, true, true,
           ));
           if (window.jQuery) {
             $(categorySelect).trigger('change');
@@ -451,6 +477,84 @@
       closeModal();
     }
   });
+
+  var employeeField = document.getElementById('id_employee');
+  var compensationField = document.getElementById('ledgerCompensationTypeField');
+  var compensationInputs = document.querySelectorAll('input[name="compensation_type"]');
+  var jobCardField = document.getElementById('ledgerCommissionJobCardField');
+  var jobCardSelect = document.getElementById('id_job_card');
+  var amountField = document.getElementById('id_amount');
+  var dateField = document.getElementById('id_business_date');
+  var branchField = document.getElementById('id_branch');
+  var payableHint = document.getElementById('ledgerPayableAmountHint');
+  var selectableCategory = expenseCategoryField || categoryField;
+
+  function updateEmployeePayable(){
+    if (!selectableCategory || !employeeField || !compensationField) return;
+    var selected = selectableCategory.value;
+    var isEmployee = selected.indexOf('employee:') === 0;
+    employeeField.value = isEmployee ? selected.split(':')[1] : '';
+    compensationField.hidden = !isEmployee;
+    compensationInputs.forEach(function(input){
+      input.required = isEmployee;
+      if (!isEmployee) input.checked = false;
+    });
+    var selectedType = document.querySelector('input[name="compensation_type"]:checked');
+    var isCommission = isEmployee && selectedType && selectedType.value === 'commission';
+    jobCardField.hidden = !isCommission;
+    jobCardSelect.required = !!isCommission;
+    if (!isEmployee) {
+      payableHint.textContent = '';
+      return;
+    }
+
+    if (directionField && directionField.tagName === 'SELECT') {
+      directionField.value = 'outflow';
+      directionField.dispatchEvent(new Event('change', {bubbles:true}));
+    }
+    if (isCommission && !jobCardSelect.value) {
+      amountField.value = '';
+      payableHint.textContent = 'Select the job card to calculate commission.';
+      return;
+    }
+    var query = new URLSearchParams({
+      employee: employeeField.value,
+      type: selectedType ? selectedType.value : '',
+      date: dateField ? dateField.value : '',
+      branch: branchField ? branchField.value : ''
+    });
+    if (isCommission) query.set('job_card', jobCardSelect.value);
+    if (!query.get('type')) {
+      payableHint.textContent = '';
+      return;
+    }
+    payableHint.textContent = 'Calculating payable amount...';
+    fetch('{% url "expenses:employee_payable" %}?' + query.toString(), {
+      headers: {'X-Requested-With': 'XMLHttpRequest'}
+    }).then(function(response){
+      return response.json().then(function(data){
+        if (!response.ok) throw new Error(data.error || 'Unable to calculate payable amount.');
+        return data;
+      });
+    }).then(function(data){
+      amountField.value = data.amount;
+      payableHint.textContent = (isCommission ? 'Unpaid commission due: UGX ' : 'Configured payable amount: UGX ')
+        + Number(data.amount).toLocaleString();
+    }).catch(function(error){
+      payableHint.textContent = error.message;
+    });
+  }
+
+  if (selectableCategory && employeeField) {
+    selectableCategory.addEventListener('change', updateEmployeePayable);
+    compensationInputs.forEach(function(input){
+      input.addEventListener('change', updateEmployeePayable);
+    });
+    if (jobCardSelect) jobCardSelect.addEventListener('change', updateEmployeePayable);
+    if (dateField) dateField.addEventListener('change', updateEmployeePayable);
+    if (branchField) branchField.addEventListener('change', updateEmployeePayable);
+    updateEmployeePayable();
+  }
 })();
 </script>
 {% endblock %}

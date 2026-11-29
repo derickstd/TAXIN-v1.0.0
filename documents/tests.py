@@ -10,7 +10,10 @@ from billing.models import (
 )
 from clients.models import Client
 from core.models import AuditLog, Branch, Company, User
-from expenses.models import Expense, ExpenseCategory
+from expenses.models import (
+    EmployeeBranchPayTerms, EmployeeCompensation,
+    EmployeeServiceCommissionRate, Expense, ExpenseCategory,
+)
 from documents.forms import BranchDailySummaryForm
 from documents.models import BranchAccountTransfer, BranchBalanceSheetEntry
 from services.models import JobCard, JobCardLineItem, ServiceType
@@ -486,7 +489,6 @@ class ExternalBranchReportTests(TestCase):
         self.assertContains(response, 'Branch reports')
         self.assertContains(response, 'Transaction ledger')
         self.assertContains(response, 'Bank deposit')
-
         response = self.client.get(
             reverse('documents:branch_daily_summaries'),
             {'open': 'summary'},
@@ -496,6 +498,176 @@ class ExternalBranchReportTests(TestCase):
         self.assertTrue(response.context['open_summary_modal'])
         self.assertContains(response, 'class="modal-overlay open"')
         self.assertContains(response, "searchParams.delete('open')")
+
+    def test_employee_pay_can_be_recorded_from_daily_transaction_category(self):
+        employee = User.objects.create_user(
+            username='prime_employee', password='pass1234',
+            role='tax_officer', company=self.company, branch=self.branch,
+            first_name='Prime', last_name='Employee',
+        )
+        EmployeeCompensation.objects.create(
+            employee=employee,
+            salary_amount=Decimal('300000'),
+            allowance_amount=Decimal('50000'),
+        )
+        ledger_url = reverse('documents:branch_daily_ledger')
+        page = self.client.get(ledger_url, {
+            'branch': self.branch.pk,
+            'open': 'transaction',
+        })
+
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, f'value="employee:{employee.pk}"')
+        response = self.client.post(ledger_url, {
+            'branch': self.branch.pk,
+            'business_date': timezone.localdate().isoformat(),
+            'direction': 'outflow',
+            'category': f'employee:{employee.pk}',
+            'employee': employee.pk,
+            'compensation_type': 'allowance',
+            'description': 'Employee allowance',
+            'account': 'cash',
+            'amount': '50000',
+            'reference': '',
+            'period': 'today',
+        })
+
+        self.assertEqual(response.status_code, 302)
+        entry = BranchDailyTransaction.objects.get(description='Employee allowance')
+        self.assertEqual(entry.employee, employee)
+        self.assertEqual(entry.category, 'operating_expense')
+        self.assertIsNone(entry.expense_category)
+        self.assertEqual(entry.compensation_type, 'allowance')
+
+        expense_url = reverse('documents:branch_daily_expense')
+        expense_page = self.client.get(expense_url, {
+            'branch': self.branch.pk,
+            'open': 'transaction',
+        })
+        self.assertEqual(expense_page.status_code, 200)
+        self.assertContains(expense_page, f'value="employee:{employee.pk}"')
+        expense_response = self.client.post(expense_url, {
+            'branch': self.branch.pk,
+            'business_date': timezone.localdate().isoformat(),
+            'direction': 'outflow',
+            'category': 'operating_expense',
+            'expense_category': f'employee:{employee.pk}',
+            'employee': employee.pk,
+            'compensation_type': 'salary',
+            'description': 'Employee salary',
+            'account': 'cash',
+            'amount': '300000',
+            'reference': '',
+            'period': 'today',
+        })
+
+        self.assertEqual(expense_response.status_code, 302)
+        salary_entry = BranchDailyTransaction.objects.get(
+            description='Employee salary',
+        )
+        self.assertEqual(salary_entry.employee, employee)
+        self.assertEqual(salary_entry.compensation_type, 'salary')
+
+    def test_branch_expense_lists_employee_with_terms_for_selected_branch(self):
+        category = ExpenseCategory.objects.create(
+            name='Branch Expense Category',
+            is_active=True,
+        )
+        employee = User.objects.create_user(
+            username='deployed_employee', password='pass1234',
+            role='tax_officer', company=self.company, branch=self.other_branch,
+        )
+        EmployeeBranchPayTerms.objects.create(
+            employee=employee, branch=self.branch,
+            salary_amount=Decimal('350000'),
+        )
+
+        response = self.client.get(
+            reverse('documents:branch_daily_expense'),
+            {'branch': self.branch.pk, 'open': 'transaction'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            employee,
+            response.context['form'].fields['employee'].queryset,
+        )
+        self.assertContains(response, f'value="employee:{employee.pk}"')
+        self.assertContains(response, f'value="category:{category.pk}"')
+        payable = self.client.get(
+            reverse('expenses:employee_payable'),
+            {
+                'employee': employee.pk,
+                'type': 'salary',
+                'date': timezone.localdate().isoformat(),
+                'branch': self.branch.pk,
+            },
+        )
+        self.assertEqual(payable.status_code, 200)
+        self.assertEqual(payable.json()['amount'], '350000.00')
+
+    def test_commission_can_be_paid_once_from_external_branch_ledger(self):
+        employee = User.objects.create_user(
+            username='commission_employee', password='pass1234',
+            role='tax_officer', company=self.company, branch=self.branch,
+        )
+        client = Client.objects.create(
+            full_name='Commission Ledger Client',
+            phone_primary='0700000010',
+            branch=self.branch,
+        )
+        service = ServiceType.objects.create(
+            name='Commission Ledger Service',
+            category='miscellaneous',
+        )
+        job_card = JobCard.objects.create(
+            client=client, assigned_to=employee, branch=self.branch,
+        )
+        JobCardLineItem.objects.create(
+            job_card=job_card, service_type=service,
+            negotiated_price=Decimal('120000'), status='handled_paid',
+        )
+        EmployeeServiceCommissionRate.objects.create(
+            employee=employee, branch=self.branch, service_type=service,
+            rate_mode='percentage', rate=Decimal('10'), is_active=True,
+        )
+        expense_url = reverse('documents:branch_daily_expense')
+        payload = {
+            'branch': self.branch.pk,
+            'business_date': timezone.localdate().isoformat(),
+            'direction': 'outflow',
+            'category': 'operating_expense',
+            'expense_category': f'employee:{employee.pk}',
+            'employee': employee.pk,
+            'compensation_type': 'commission',
+            'job_card': job_card.pk,
+            'description': 'Commission for completed task',
+            'account': 'cash',
+            'amount': '12000',
+            'reference': '',
+            'period': 'today',
+        }
+
+        response = self.client.post(expense_url, payload)
+
+        self.assertEqual(response.status_code, 302)
+        transaction = BranchDailyTransaction.objects.get(
+            description='Commission for completed task',
+        )
+        self.assertEqual(transaction.employee, employee)
+        self.assertEqual(transaction.job_card, job_card)
+        self.assertEqual(transaction.compensation_type, 'commission')
+
+        duplicate_response = self.client.post(
+            expense_url,
+            dict(payload, description='Duplicate commission payment'),
+        )
+        self.assertEqual(duplicate_response.status_code, 200)
+        self.assertFalse(
+            BranchDailyTransaction.objects.filter(
+                description='Duplicate commission payment',
+            ).exists(),
+        )
 
     def test_external_daily_summary_prefills_balances_and_ledger_totals(self):
         business_date = timezone.localdate()

@@ -36,14 +36,27 @@
         </div>
         <div>
           <label class="form-label">Category <span class="req">*</span></label>
-          <select name="category" id="categorySelect" class="form-ctrl s2{% if form.category.errors %} is-invalid{% endif %}" aria-invalid="{% if form.category.errors %}true{% else %}false{% endif %}" data-ph="Search categories..." required>
-            <option value="">Select category...</option>
-            {% for cat in form.fields.category.queryset %}
-            <option value="{{ cat.pk }}"{% if form.category.value|stringformat:"s" == cat.pk|stringformat:"s" %} selected{% endif %}>{{ cat.name }}</option>
-            {% endfor %}
-          </select>
+          {{ form.category }}
           {% for error in form.category.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
           <div class="form-hint"><a href="#" onclick="openCategoryModal();return false;"><i class="fas fa-plus"></i> Add new category</a></div>
+        </div>
+        {{ form.employee }}
+        <div id="compensationTypeField" {% if not form.category.value %}hidden{% endif %}>
+          <span class="form-label">Payment type <span class="req">*</span></span>
+          <div class="d-flex gap-3 flex-wrap" role="radiogroup" aria-label="Salary, allowance, or commission">
+            {% for value,label in form.fields.compensation_type.choices %}
+            {% if value %}
+            <label style="display:flex;align-items:center;gap:.45rem;cursor:pointer">
+              <input type="radio" name="compensation_type" value="{{ value }}"
+                     {% if form.compensation_type.value == value %}checked{% endif %}>
+              <span>{{ label }}</span>
+            </label>
+            {% endif %}
+            {% endfor %}
+          </div>
+          {% for error in form.compensation_type.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+          <div id="payableAmountHint" class="form-hint" role="status" aria-live="polite"></div>
+          {% for error in form.employee.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
         </div>
         <div class="field-span-2">
           <label class="form-label">Description <span class="req">*</span></label>
@@ -52,7 +65,7 @@
         </div>
         <div>
           <label class="form-label">Amount (UGX) <span class="req">*</span></label>
-          <input type="number" name="amount" value="{{ form.amount.value|default_if_none:'' }}" class="form-control{% if form.amount.errors %} is-invalid{% endif %}" aria-invalid="{% if form.amount.errors %}true{% else %}false{% endif %}" placeholder="e.g. 50,000" min="0" required>
+          <input type="number" name="amount" value="{{ form.amount.value|default_if_none:'' }}" class="form-control{% if form.amount.errors %} is-invalid{% endif %}" aria-invalid="{% if form.amount.errors %}true{% else %}false{% endif %}" id="expenseAmount" placeholder="e.g. 50,000" min="0" required>
           {% for error in form.amount.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
         </div>
         <div>
@@ -80,9 +93,9 @@
           </select>
           {% for error in form.client.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
         </div>
-        <div>
-          <label class="form-label">Linked Job Card <span style="color:#aaa">(optional)</span></label>
-          <select name="job_card" class="form-ctrl s2{% if form.job_card.errors %} is-invalid{% endif %}" aria-invalid="{% if form.job_card.errors %}true{% else %}false{% endif %}" data-ph="Search job cards...">
+        <div id="commissionJobCardField" {% if form.compensation_type.value != 'commission' %}hidden{% endif %}>
+          <label class="form-label">Linked Job Card <span style="color:#aaa">(required for commission)</span></label>
+          <select name="job_card" id="id_job_card" class="form-ctrl s2{% if form.job_card.errors %} is-invalid{% endif %}" aria-invalid="{% if form.job_card.errors %}true{% else %}false{% endif %}" data-ph="Search job cards...">
             <option value="">— None —</option>
             {% for j in form.fields.job_card.queryset %}<option value="{{ j.pk }}"{% if form.job_card.value|stringformat:"s" == j.pk|stringformat:"s" %} selected{% endif %}>{{ j.job_number }} — {{ j.client.get_display_name }}</option>{% endfor %}
           </select>
@@ -140,11 +153,77 @@
 {% block extra_js %}
 <script>
 $(document).ready(function(){
-  $('.s2').select2({theme:'bootstrap-5',allowClear:false,placeholder:function(){return $(this).data('ph')||'Search...';}});
   $('.s2.is-invalid').each(function(){
     $(this).next('.select2-container').find('.select2-selection').addClass('is-invalid');
   });
 });
+
+const categorySelect = document.getElementById('id_category');
+const employeeField = document.getElementById('id_employee');
+const compensationTypeField = document.getElementById('compensationTypeField');
+const compensationTypeInputs = document.querySelectorAll('input[name="compensation_type"]');
+const commissionJobCardField = document.getElementById('commissionJobCardField');
+const jobCardSelect = document.getElementById('id_job_card');
+const expenseAmount = document.getElementById('expenseAmount');
+const expenseDate = document.querySelector('[name="expense_date"]');
+const payableAmountHint = document.getElementById('payableAmountHint');
+
+function updateEmployeeExpense() {
+  const selectedValue = categorySelect.value;
+  const hasEmployee = selectedValue.indexOf('employee:') === 0;
+  const employeeId = hasEmployee ? selectedValue.split(':')[1] : '';
+  employeeField.value = employeeId;
+  compensationTypeField.hidden = !hasEmployee;
+  compensationTypeInputs.forEach(function(input) {
+    input.required = hasEmployee;
+    if (!hasEmployee) input.checked = false;
+  });
+
+  const selectedType = document.querySelector('input[name="compensation_type"]:checked');
+  const isCommission = hasEmployee && selectedType && selectedType.value === 'commission';
+  commissionJobCardField.hidden = !isCommission;
+  jobCardSelect.required = !!isCommission;
+  if (!hasEmployee || !selectedType) {
+    payableAmountHint.textContent = '';
+    return;
+  }
+  if (isCommission && !jobCardSelect.value) {
+    expenseAmount.value = '';
+    payableAmountHint.textContent = 'Select the job card to calculate commission.';
+    return;
+  }
+  const query = new URLSearchParams({
+    employee: employeeId,
+    type: selectedType.value,
+    date: expenseDate.value
+  });
+  const branchId = '{{ branch.pk|default:"" }}';
+  if (branchId) query.set('branch', branchId);
+  if (isCommission) query.set('job_card', jobCardSelect.value);
+  payableAmountHint.textContent = 'Calculating payable amount...';
+  fetch('{% url "expenses:employee_payable" %}?' + query.toString(), {
+    headers: {'X-Requested-With': 'XMLHttpRequest'}
+  }).then(function(response) {
+    return response.json().then(function(data) {
+      if (!response.ok) throw new Error(data.error || 'Unable to calculate payable amount.');
+      return data;
+    });
+  }).then(function(data) {
+    expenseAmount.value = data.amount;
+    payableAmountHint.textContent = (isCommission ? 'Unpaid commission due: UGX ' : 'Configured payable amount: UGX ')
+      + Number(data.amount).toLocaleString();
+  }).catch(function(error) {
+    payableAmountHint.textContent = error.message;
+  });
+}
+
+categorySelect.addEventListener('change', updateEmployeeExpense);
+compensationTypeInputs.forEach(function(input) {
+  input.addEventListener('change', updateEmployeeExpense);
+});
+expenseDate.addEventListener('change', updateEmployeeExpense);
+jobCardSelect.addEventListener('change', updateEmployeeExpense);
+updateEmployeeExpense();
 
 function openCategoryModal() {
   document.getElementById('categoryModal').style.display = 'flex';
@@ -179,7 +258,9 @@ function saveCategoryModal(e) {
     success: function(response) {
       if (response.success) {
         var select = $('#categorySelect');
-        var newOption = new Option(response.category.name, response.category.id, true, true);
+        var newOption = new Option(
+          response.category.name, 'category:' + response.category.id, true, true,
+        );
         select.append(newOption).trigger('change');
         closeCategoryModal();
         alert('Category created successfully!');

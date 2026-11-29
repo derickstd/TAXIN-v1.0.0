@@ -340,6 +340,11 @@ class BranchDailyTransaction(models.Model):
         'capital_injection': 'inflow',
         'loan_disbursement': 'outflow',
     }
+    COMPENSATION_TYPE = [
+        ('salary', 'Salary'),
+        ('allowance', 'Allowance'),
+        ('commission', 'Commission'),
+    ]
 
     branch = models.ForeignKey(
         'core.Branch', on_delete=models.PROTECT, related_name='daily_transactions',
@@ -350,6 +355,17 @@ class BranchDailyTransaction(models.Model):
         blank=True,
         on_delete=models.SET_NULL,
         related_name='branch_daily_transactions',
+    )
+    employee = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.PROTECT,
+        related_name='employee_daily_payments',
+    )
+    job_card = models.ForeignKey(
+        JobCard, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='employee_commission_transactions',
+    )
+    compensation_type = models.CharField(
+        max_length=10, choices=COMPENSATION_TYPE, blank=True, default='',
     )
     business_date = models.DateField()
     direction = models.CharField(max_length=10, choices=DIRECTION)
@@ -371,6 +387,29 @@ class BranchDailyTransaction(models.Model):
             models.Index(fields=['branch', 'business_date']),
         ]
         constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(employee__isnull=True, compensation_type='')
+                    | models.Q(
+                        employee__isnull=False,
+                        compensation_type__in=[
+                            'salary', 'allowance', 'commission',
+                        ],
+                        direction='outflow',
+                        category='operating_expense',
+                        expense_category__isnull=True,
+                    ) & (
+                        models.Q(
+                            compensation_type='commission',
+                            job_card__isnull=False,
+                        )
+                        | models.Q(
+                            compensation_type__in=['salary', 'allowance'],
+                        )
+                    )
+                ),
+                name='daily_transaction_employee_compensation_consistent',
+            ),
             models.UniqueConstraint(
                 fields=['branch', 'business_date', 'reference'],
                 condition=~models.Q(reference=''),
@@ -380,6 +419,42 @@ class BranchDailyTransaction(models.Model):
 
     def clean(self):
         errors = {}
+        if self.employee_id and (
+            self.direction != 'outflow'
+            or self.category != 'operating_expense'
+            or self.expense_category_id
+        ):
+            errors['employee'] = (
+                'Employee pay must be recorded as an operating expense.'
+            )
+        if self.employee_id and not self.compensation_type:
+            errors['compensation_type'] = (
+                'Choose salary, allowance, or commission for this employee.'
+            )
+        if not self.employee_id and self.compensation_type:
+            errors['employee'] = 'Select an employee for this compensation payment.'
+        if self.compensation_type == 'commission' and not self.job_card_id:
+            errors['job_card'] = (
+                'Select the job card for this commission payment.'
+            )
+        if (
+            self.compensation_type == 'commission'
+            and self.job_card_id
+            and self.job_card.assigned_to_id != self.employee_id
+        ):
+            errors['job_card'] = (
+                'The selected job card is not assigned to this employee.'
+            )
+        if (
+            self.compensation_type == 'commission'
+            and self.job_card_id
+            and self.branch_id
+            and self.job_card.branch_id
+            and self.job_card.branch_id != self.branch_id
+        ):
+            errors['job_card'] = (
+                'The selected job card belongs to a different branch.'
+            )
         if self.branch_id and not self.branch.external_reporting:
             errors['branch'] = 'Manual ledger entries are only for externally managed branches.'
         if self.expense_category_id and (
@@ -398,6 +473,11 @@ class BranchDailyTransaction(models.Model):
 
     @property
     def display_category(self):
+        if self.employee_id:
+            return (
+                f'{self.get_compensation_type_display()} — '
+                f'{self.employee.get_full_name() or self.employee.username}'
+            )
         if self.expense_category_id:
             return self.expense_category.name
         return self.get_category_display()

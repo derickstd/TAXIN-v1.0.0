@@ -1,15 +1,15 @@
 from importlib import import_module
-import sys
 from datetime import date, datetime, timezone as datetime_timezone
 from decimal import Decimal
-from io import BytesIO
+from io import BytesIO, StringIO
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.apps import apps
 from django.contrib import admin
 from django.contrib.contenttypes.models import ContentType
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.db import DatabaseError
 from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
@@ -910,16 +910,24 @@ class ReceivablesSummaryApiTests(TestCase):
 
 class SchedulerStartupTests(TestCase):
     @patch('core.apps.CoreConfig._start_scheduler')
-    def test_ready_skips_scheduler_for_management_checks(self, mock_start_scheduler):
-        original_argv = sys.argv[:]
-        sys.argv = ['manage.py', 'check']
-        try:
-            config = CoreConfig('core', core)
-            config.ready()
-        finally:
-            sys.argv = original_argv
+    def test_ready_does_not_start_scheduler_in_web_process(self, mock_start_scheduler):
+        config = CoreConfig('core', core)
+        config.ready()
 
         mock_start_scheduler.assert_not_called()
+
+    def test_run_scheduler_command_keeps_and_stops_dedicated_scheduler(self):
+        scheduler_instance = Mock()
+        with patch(
+            'core.management.commands.run_scheduler.apps.get_app_config',
+        ) as get_app_config, patch(
+            'core.management.commands.run_scheduler.time.sleep',
+            side_effect=KeyboardInterrupt,
+        ):
+            get_app_config.return_value._start_scheduler.return_value = scheduler_instance
+            call_command('run_scheduler', stdout=StringIO())
+
+        scheduler_instance.shutdown.assert_called_once_with(wait=False)
 
 
 class UserDeletionPermissionsTests(TestCase):

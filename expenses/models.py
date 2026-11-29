@@ -1,4 +1,7 @@
 from django.db import models
+from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db.models import Q
 from clients.models import Client
 from services.models import JobCard
 from core.models import User
@@ -35,13 +38,159 @@ class ExpenseApprovalSettings(models.Model):
     def __str__(self):
         return 'Expense Approval Settings'
 
+
+class EmployeeCompensation(models.Model):
+    SALARY_MODE = [
+        ('standard', 'Standard salary'),
+        ('percentage', 'Percentage of branch accumulation'),
+    ]
+    PERCENTAGE_BASIS = [
+        ('net_cash', 'Net accumulated cash'),
+        ('total_inflow', 'Total branch inflows'),
+        ('operating_profit', 'Operating profit'),
+    ]
+
+    employee = models.OneToOneField(
+        User, on_delete=models.CASCADE, related_name='compensation_config',
+    )
+    salary_mode = models.CharField(
+        max_length=12, choices=SALARY_MODE, default='standard',
+    )
+    salary_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0,
+        validators=[MinValueValidator(0)],
+    )
+    salary_percentage = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+    )
+    percentage_basis = models.CharField(
+        max_length=20, choices=PERCENTAGE_BASIS, default='net_cash',
+    )
+    allowance_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0,
+        validators=[MinValueValidator(0)],
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['employee__first_name', 'employee__last_name', 'employee__username']
+
+    def __str__(self):
+        return f'Compensation settings for {self.employee}'
+
+
+class EmployeeBranchPayTerms(models.Model):
+    SALARY_MODE = EmployeeCompensation.SALARY_MODE
+    PERCENTAGE_BASIS = EmployeeCompensation.PERCENTAGE_BASIS
+
+    employee = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='branch_pay_terms',
+    )
+    branch = models.ForeignKey(
+        'core.Branch', on_delete=models.CASCADE, related_name='employee_pay_terms',
+    )
+    salary_mode = models.CharField(
+        max_length=12, choices=SALARY_MODE, default='standard',
+    )
+    salary_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0,
+        validators=[MinValueValidator(0)],
+    )
+    salary_percentage = models.DecimalField(
+        max_digits=5, decimal_places=2, default=0,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+    )
+    percentage_basis = models.CharField(
+        max_length=20, choices=PERCENTAGE_BASIS, default='net_cash',
+    )
+    allowance_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0,
+        validators=[MinValueValidator(0)],
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['employee__first_name', 'employee__last_name', 'branch__name']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['employee', 'branch'],
+                name='unique_employee_branch_pay_terms',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.employee} — {self.branch} pay terms'
+
+
+class EmployeeServiceCommissionRate(models.Model):
+    RATE_MODE = [
+        ('percentage', 'Percentage of task fee'),
+        ('fixed', 'Fixed amount per task'),
+    ]
+
+    employee = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='service_commission_rates',
+    )
+    branch = models.ForeignKey(
+        'core.Branch', on_delete=models.CASCADE,
+        related_name='employee_commission_rates',
+    )
+    service_type = models.ForeignKey(
+        'services.ServiceType', on_delete=models.CASCADE,
+        related_name='employee_commission_rates',
+    )
+    rate_mode = models.CharField(
+        max_length=12, choices=RATE_MODE, default='percentage',
+    )
+    rate = models.DecimalField(
+        max_digits=15, decimal_places=4, default=0,
+        validators=[MinValueValidator(0)],
+    )
+    is_active = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['employee__first_name', 'branch__name', 'service_type__name']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['employee', 'branch', 'service_type'],
+                name='unique_employee_branch_service_commission',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(rate_mode='fixed')
+                    | Q(rate_mode='percentage', rate__lte=100)
+                ),
+                name='employee_service_commission_percentage_max_100',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.employee} — {self.service_type} commission'
+
+
 class Expense(models.Model):
     METHOD = [('cash','Cash'),('mobile_money','Mobile Money'),('bank_transfer','Bank Transfer'),('petty_cash','Petty Cash')]
     STATUS = [('draft','Draft'),('submitted','Submitted'),('approved','Approved'),('rejected','Rejected'),('reimbursed','Reimbursed')]
+    COMPENSATION_TYPE = [
+        ('salary', 'Salary'),
+        ('allowance', 'Allowance'),
+        ('commission', 'Commission'),
+    ]
     expense_date = models.DateField()
-    category = models.ForeignKey(ExpenseCategory, on_delete=models.SET_NULL, null=True)
+    category = models.ForeignKey(
+        ExpenseCategory, on_delete=models.SET_NULL, null=True, blank=True,
+    )
     description = models.TextField()
     amount = models.DecimalField(max_digits=12, decimal_places=2)
+    employee = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.PROTECT,
+        related_name='compensation_expenses',
+    )
+    compensation_type = models.CharField(
+        max_length=10, choices=COMPENSATION_TYPE, blank=True, default='',
+    )
     paid_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='paid_expenses')
     payment_method = models.CharField(max_length=20, choices=METHOD, default='cash')
     reference = models.CharField(max_length=100, blank=True)
@@ -57,5 +206,75 @@ class Expense(models.Model):
     )
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='created_expenses')
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(employee__isnull=True, compensation_type='')
+                    | (
+                        Q(
+                            employee__isnull=False,
+                            compensation_type__in=[
+                                'salary', 'allowance', 'commission',
+                            ],
+                        ) & (
+                            Q(
+                                compensation_type='commission',
+                                job_card__isnull=False,
+                            )
+                            | Q(
+                                compensation_type__in=['salary', 'allowance'],
+                            )
+                        )
+                    )
+                ),
+                name='expense_employee_compensation_type_consistent',
+            ),
+        ]
+
+    def clean(self):
+        if self.employee_id and not self.compensation_type:
+            raise ValidationError({
+                'compensation_type': (
+                    'Choose salary, allowance, or commission for this employee.'
+                ),
+            })
+        if not self.employee_id and self.compensation_type:
+            raise ValidationError({
+                'employee': 'Select an employee for this compensation expense.',
+            })
+        if self.compensation_type == 'commission' and not self.job_card_id:
+            raise ValidationError({
+                'job_card': 'Select the job card for this commission payment.',
+            })
+        if (
+            self.compensation_type == 'commission'
+            and self.job_card_id
+            and self.job_card.assigned_to_id != self.employee_id
+        ):
+            raise ValidationError({
+                'job_card': 'The selected job card is not assigned to this employee.',
+            })
+        if (
+            self.compensation_type == 'commission'
+            and self.job_card_id
+            and self.branch_id
+            and self.job_card.branch_id
+            and self.job_card.branch_id != self.branch_id
+        ):
+            raise ValidationError({
+                'job_card': 'The selected job card belongs to a different branch.',
+            })
+
+    @property
+    def display_category(self):
+        if self.employee_id:
+            return (
+                f'{self.get_compensation_type_display()} — '
+                f'{self.employee.get_full_name() or self.employee.username}'
+            )
+        return self.category.name if self.category_id else '—'
+
     def __str__(self):
-        return f"{self.category} — UGX {self.amount:,.0f} on {self.expense_date}"
+        return f"{self.display_category} — UGX {self.amount:,.0f} on {self.expense_date}"
