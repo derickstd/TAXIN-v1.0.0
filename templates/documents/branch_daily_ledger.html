@@ -145,7 +145,22 @@
           {{ form.description }}
           {% for error in form.description.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
         </div>
-        <div{% if expense_only %} class="branch-expense-field"{% endif %}>
+        {% if expense_only %}
+        <div class="branch-expense-field">
+          <label class="form-label" for="{{ form.payment_method.id_for_label }}">Payment method <span class="req">*</span></label>
+          {{ form.payment_method }}
+          {% for error in form.payment_method.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+        </div>
+        <div class="branch-expense-field" id="branchCreditSupplierField" {% if form.payment_method.value != 'credit' %}hidden{% endif %}>
+          <label class="form-label" for="{{ form.supplier.id_for_label }}">Supplier <span class="req">*</span></label>
+          {{ form.supplier }}
+          <datalist id="creditSupplierOptions">
+            {% for supplier in supplier_names %}<option value="{{ supplier }}">{% endfor %}
+          </datalist>
+          {% for error in form.supplier.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+        </div>
+        {% endif %}
+        <div{% if expense_only %} class="branch-expense-field" id="branchExpenseAccountField"{% endif %} {% if expense_only and form.payment_method.value == 'credit' %}hidden{% endif %}>
           <label class="form-label" for="{{ form.account.id_for_label }}">Account <span class="req">*</span></label>
           {{ form.account }}
           {% for error in form.account.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
@@ -487,7 +502,24 @@
   var dateField = document.getElementById('id_business_date');
   var branchField = document.getElementById('id_branch');
   var payableHint = document.getElementById('ledgerPayableAmountHint');
+  var paymentMethodField = document.getElementById('id_payment_method');
+  var supplierField = document.getElementById('branchCreditSupplierField');
+  var supplierInput = document.getElementById('id_supplier');
+  var accountField = document.getElementById('branchExpenseAccountField');
   var selectableCategory = expenseCategoryField || categoryField;
+
+  function updateCreditFields(){
+    if (!paymentMethodField || !supplierField || !supplierInput || !accountField) return;
+    var isCredit = paymentMethodField.value === 'credit';
+    supplierField.hidden = !isCredit;
+    supplierInput.required = isCredit;
+    accountField.hidden = isCredit;
+  }
+
+  if (paymentMethodField) {
+    jQuery(paymentMethodField).on('change', updateCreditFields);
+    updateCreditFields();
+  }
 
   function updateEmployeePayable(){
     if (!selectableCategory || !employeeField || !compensationField) return;

@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+{% block title %}Record Credit Payment{% endblock %}
+{% block nav_exp %}active{% endblock %}
+{% block breadcrumbs %}
+<li><a href="{% url 'expenses:list' %}">Expenses</a></li>
+<li class="active">Credit payment</li>
+{% endblock %}
+{% block content %}
+<section class="card-box" style="max-width:680px;margin:0 auto">
+  <div class="card-head"><span><i class="fas fa-file-invoice-dollar"></i> Record supplier payment</span></div>
+  <div class="card-body">
+    <dl class="row mb-3">
+      <dt class="col-sm-4">Supplier</dt><dd class="col-sm-8">{{ expense.supplier }}</dd>
+      <dt class="col-sm-4">Expense</dt><dd class="col-sm-8">{{ expense.description }}</dd>
+      <dt class="col-sm-4">Original amount</dt><dd class="col-sm-8 ugx">{{ expense.amount|floatformat:0|intcomma }}</dd>
+      <dt class="col-sm-4">Remaining balance</dt><dd class="col-sm-8 ugx ugx-red">{{ remaining|floatformat:0|intcomma }}</dd>
+    </dl>
+    <form method="post" novalidate>
+      {% csrf_token %}
+      {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
+      <div class="form-grid-2">
+        <div>
+          <label class="form-label" for="{{ form.payment_date.id_for_label }}">Payment date <span class="req">*</span></label>
+          {{ form.payment_date }}
+          {% for error in form.payment_date.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+        </div>
+        <div>
+          <label class="form-label" for="{{ form.amount.id_for_label }}">Amount (UGX) <span class="req">*</span></label>
+          {{ form.amount }}
+          {% for error in form.amount.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+        </div>
+        <div>
+          <label class="form-label" for="{{ form.payment_method.id_for_label }}">Paid from <span class="req">*</span></label>
+          {{ form.payment_method }}
+          {% for error in form.payment_method.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+        </div>
+        <div>
+          <label class="form-label" for="{{ form.reference.id_for_label }}">Reference</label>
+          {{ form.reference }}
+          {% for error in form.reference.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+        </div>
+      </div>
+      <div class="form-actions mt-3">
+        <button type="submit" class="btn btn-primary"><i class="fas fa-save"></i> Record payment</button>
+        <a href="{% url 'expenses:list' %}" class="btn btn-outline">Cancel</a>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}

@@ -3,7 +3,7 @@ from decimal import Decimal
 from billing.models import (
     BranchDailySummary, BranchDailyTransaction, OtherIncome, Payment,
 )
-from expenses.models import Expense
+from expenses.models import Expense, ExpenseCreditPayment
 from .models import BranchAccountTransfer, BranchBalanceSheetEntry
 
 
@@ -92,12 +92,28 @@ def branch_cash_account_movements(branch, date_to, *, after_date=None):
 
         expenses = Expense.objects.filter(
             branch=branch, status='approved', expense_date__lte=date_to,
-        ).exclude(expense_date__in=summary_dates)
+        ).exclude(
+            expense_date__in=summary_dates,
+        ).exclude(payment_method='credit')
         if after_date:
             expenses = expenses.filter(expense_date__gt=after_date)
         for expense in expenses:
             _record_movement(
                 balances, expense.payment_method, 'outflow', expense.amount,
+            )
+
+        credit_payments = ExpenseCreditPayment.objects.filter(
+            expense__branch=branch,
+            expense__status='approved',
+            payment_date__lte=date_to,
+        ).exclude(payment_date__in=summary_dates)
+        if after_date:
+            credit_payments = credit_payments.filter(
+                payment_date__gt=after_date,
+            )
+        for payment in credit_payments:
+            _record_movement(
+                balances, payment.payment_method, 'outflow', payment.amount,
             )
 
     transfers = BranchAccountTransfer.objects.filter(

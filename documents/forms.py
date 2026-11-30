@@ -7,7 +7,9 @@ from django.utils import timezone
 from billing.models import (
     BranchDailySummary, BranchDailyTransaction, OtherIncome, Payment,
 )
-from expenses.models import EmployeeCompensation, Expense, ExpenseCategory
+from expenses.models import (
+    EmployeeCompensation, Expense, ExpenseCategory,
+)
 from expenses.payroll import employee_payable_amount, payroll_employee_queryset
 from core.branch_access import scope_queryset
 from core.models import User
@@ -78,6 +80,12 @@ class BranchDailySummaryForm(forms.ModelForm):
 class BranchDailyTransactionForm(forms.ModelForm):
     category = BranchCategorySelectionField(required=True)
     expense_category = ExpenseCategorySelectionField(required=False)
+    payment_method = forms.ChoiceField(
+        choices=Expense.METHOD,
+        required=False,
+        initial='cash',
+    )
+    supplier = forms.CharField(max_length=200, required=False)
     employee = forms.ModelChoiceField(
         queryset=User.objects.none(), required=False, widget=forms.HiddenInput,
     )
@@ -93,7 +101,7 @@ class BranchDailyTransactionForm(forms.ModelForm):
         fields = [
             'branch', 'business_date', 'direction', 'category',
             'expense_category', 'employee', 'compensation_type', 'job_card',
-            'description',
+            'description', 'payment_method', 'supplier',
             'account', 'amount', 'reference',
         ]
         widgets = {
@@ -110,6 +118,11 @@ class BranchDailyTransactionForm(forms.ModelForm):
             'reference': forms.TextInput(attrs={
                 'maxlength': '100',
                 'placeholder': 'Receipt or transaction reference (optional)',
+            }),
+            'supplier': forms.TextInput(attrs={
+                'maxlength': '200',
+                'autocomplete': 'off',
+                'placeholder': 'Supplier name',
             }),
         }
 
@@ -156,6 +169,15 @@ class BranchDailyTransactionForm(forms.ModelForm):
             for employee in employees
         ]
         if expense_only:
+            self.fields['payment_method'].required = False
+            self.fields['payment_method'].widget.attrs.update({
+                'class': 'form-control',
+            })
+            self.fields['supplier'].widget.attrs.update({
+                'class': 'form-control',
+                'list': 'creditSupplierOptions',
+            })
+            self.fields['account'].required = False
             expense_categories = ExpenseCategory.objects.filter(is_active=True)
             if self.instance.pk and self.instance.expense_category_id:
                 expense_categories = ExpenseCategory.objects.filter(
@@ -185,6 +207,8 @@ class BranchDailyTransactionForm(forms.ModelForm):
             })
         else:
             self.fields.pop('expense_category')
+            self.fields.pop('payment_method')
+            self.fields.pop('supplier')
         categories = list(BranchDailyTransaction.CATEGORY)
         if expense_only:
             categories = [
@@ -232,6 +256,9 @@ class BranchDailyTransactionForm(forms.ModelForm):
         if business_date > timezone.localdate():
             raise forms.ValidationError('A transaction cannot be dated in the future.')
         return business_date
+
+    def clean_supplier(self):
+        return ' '.join(self.cleaned_data.get('supplier', '').split())
 
     def clean_direction(self):
         direction = self.cleaned_data['direction']
@@ -355,6 +382,24 @@ class BranchDailyTransactionForm(forms.ModelForm):
                             )
         if self.expense_only:
             cleaned_data['category'] = 'operating_expense'
+            if not cleaned_data.get('payment_method'):
+                cleaned_data['payment_method'] = 'cash'
+            if (
+                cleaned_data.get('payment_method') == 'credit'
+                and not cleaned_data.get('supplier')
+            ):
+                self.add_error(
+                    'supplier',
+                    'Enter the supplier for a credit expense.',
+                )
+            elif (
+                cleaned_data.get('payment_method') != 'credit'
+                and not cleaned_data.get('account')
+            ):
+                self.add_error(
+                    'account',
+                    'Select the account used to pay this expense.',
+                )
             if (
                 not employee
                 and not cleaned_data.get('expense_category')

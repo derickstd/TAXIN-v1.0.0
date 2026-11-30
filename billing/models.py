@@ -377,7 +377,15 @@ class BranchDailyTransaction(models.Model):
     )
     reference = models.CharField(max_length=100, blank=True)
     entered_by = models.ForeignKey(
-        User, on_delete=models.PROTECT, related_name='branch_daily_transactions',
+        User, null=True, blank=True, on_delete=models.PROTECT,
+        related_name='branch_daily_transactions',
+    )
+    source_expense = models.OneToOneField(
+        'expenses.Expense',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='branch_daily_entry',
     )
     created_at = models.DateTimeField(auto_now_add=True)
 

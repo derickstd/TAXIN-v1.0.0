@@ -4,17 +4,20 @@ from django.contrib import messages
 from django.http import JsonResponse
 from django.core.paginator import Paginator
 from django.urls import reverse
-from django.db.models import Sum
+from django.db import IntegrityError, transaction
+from django.db.models import DecimalField, F, Sum, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 from decimal import Decimal
 from .models import (
-    EmployeeBranchPayTerms, EmployeeCompensation, Expense, ExpenseCategory,
+    EmployeeBranchPayTerms, EmployeeCompensation, Expense,
+    ExpenseCategory, ExpenseCreditPayment,
 )
 from django import forms
 from clients.models import Client
 from services.models import JobCard
-from billing.models import BranchDailyTransaction
+from billing.models import BranchDailySummary, BranchDailyTransaction
 from core.models import Branch, User
 from core.decorators import manager_or_admin_required, role_required
 import datetime
@@ -69,6 +72,7 @@ class ExpenseForm(forms.ModelForm):
     class Meta:
         model = Expense
         fields = ['expense_date', 'category', 'description', 'amount',
+                  'supplier',
                   'employee', 'compensation_type',
                   'payment_method', 'reference', 'receipt_upload',
                   'client', 'job_card', 'is_billable']
@@ -93,6 +97,11 @@ class ExpenseForm(forms.ModelForm):
         self.fields['job_card'].widget.attrs.update({
             'class': 'form-control s2',
             'data-ph': 'Search job cards...',
+        })
+        self.fields['supplier'].widget.attrs.update({
+            'class': 'form-control',
+            'list': 'creditSupplierOptions',
+            'autocomplete': 'off',
         })
         employees = payroll_employee_queryset(user, branch=branch).select_related(
             'compensation_config',
@@ -150,8 +159,16 @@ class ExpenseForm(forms.ModelForm):
                 raise forms.ValidationError('Select an active expense category.') from exc
         raise forms.ValidationError('Select a valid category or employee.')
 
+    def clean_supplier(self):
+        return ' '.join(self.cleaned_data.get('supplier', '').split())
+
     def clean(self):
         cleaned_data = super().clean()
+        if (
+            cleaned_data.get('payment_method') == 'credit'
+            and not cleaned_data.get('supplier')
+        ):
+            self.add_error('supplier', 'Enter the supplier for a credit expense.')
         employee = (
             getattr(self, 'selected_employee', None)
             or cleaned_data.get('employee')
@@ -238,11 +255,45 @@ class ExpenseForm(forms.ModelForm):
         return cleaned_data
 
 
+class ExpenseCreditPaymentForm(forms.ModelForm):
+    class Meta:
+        model = ExpenseCreditPayment
+        fields = ['payment_date', 'amount', 'payment_method', 'reference']
+        widgets = {
+            'payment_date': forms.DateInput(attrs={'type': 'date'}),
+            'amount': forms.NumberInput(attrs={
+                'min': '0.01', 'step': '0.01',
+            }),
+            'reference': forms.TextInput(attrs={
+                'maxlength': '100',
+                'placeholder': 'Receipt or payment reference (optional)',
+            }),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['payment_date'].initial = timezone.localdate()
+        self.fields['amount'].min_value = Decimal('0.01')
+        for field in self.fields.values():
+            field.widget.attrs['class'] = 'form-control'
+        self.fields['payment_method'].widget.attrs['class'] = 'form-control'
+
+    def clean_payment_date(self):
+        payment_date = self.cleaned_data['payment_date']
+        if payment_date > timezone.localdate():
+            raise forms.ValidationError(
+                'A credit payment cannot be dated in the future.',
+            )
+        return payment_date
+
+
 @login_required
 def expense_list(request):
-    expenses = scope_queryset(
+    decimal_amount = DecimalField(max_digits=12, decimal_places=2)
+    all_expenses = scope_queryset(
         request.user, Expense.objects.select_related('category', 'paid_by'),
-    ).order_by('-expense_date')
+    )
+    expenses = all_expenses.order_by('-expense_date')
     cat = request.GET.get('category', '')
     start_date_str = request.GET.get('start_date', '').strip()
     end_date_str = request.GET.get('end_date', '').strip()
@@ -269,6 +320,47 @@ def expense_list(request):
     approved_total = expenses.filter(status='approved').aggregate(s=Sum('amount'))['s'] or 0
     pending_count = expenses.filter(status='submitted').count()
     by_cat = expenses.values('category__name').annotate(total=Sum('amount')).order_by('-total')
+    expenses = expenses.annotate(
+        settled_amount=Coalesce(
+            Sum('credit_payments__amount'),
+            Value(Decimal('0')),
+            output_field=decimal_amount,
+        ),
+    ).annotate(
+        credit_balance=F('amount') - F('settled_amount'),
+    )
+    credit_expenses = all_expenses.filter(
+        payment_method='credit', status__in=('submitted', 'approved'),
+    ).select_related('category').annotate(
+        settled_amount=Coalesce(
+            Sum('credit_payments__amount'),
+            Value(Decimal('0')),
+            output_field=decimal_amount,
+        ),
+    )
+    credit_balances = {}
+    for expense in credit_expenses:
+        outstanding = expense.amount - expense.settled_amount
+        if outstanding <= 0:
+            continue
+        category_name = expense.category.name if expense.category_id else 'Other'
+        key = (expense.supplier.casefold(), category_name)
+        row = credit_balances.setdefault(
+            key,
+            {
+                'supplier': expense.supplier,
+                'category': category_name,
+                'balance': Decimal('0'),
+            },
+        )
+        row['balance'] += outstanding
+    credit_balances = sorted(
+        credit_balances.values(),
+        key=lambda item: (item['supplier'].casefold(), item['category'].casefold()),
+    )
+    credit_balance_total = sum(
+        (item['balance'] for item in credit_balances), Decimal('0'),
+    )
     categories = ExpenseCategory.objects.filter(is_active=True).order_by('name')
     page_obj = paginate_queryset(request, expenses, per_page=25)
     return render(request, 'expenses/expense_list.html', {
@@ -276,6 +368,8 @@ def expense_list(request):
         'pending_count': pending_count, 'by_cat': by_cat,
         'categories': categories, 'cat_filter': cat,
         'start_date': start_date_str, 'end_date': end_date_str,
+        'credit_balances': credit_balances,
+        'credit_balance_total': credit_balance_total,
     })
 
 
@@ -292,7 +386,7 @@ def salary_report(request):
         request.user,
         Expense.objects.filter(employee__isnull=False).select_related(
             'employee', 'category', 'branch',
-        ),
+        ).filter(branch_daily_entry__isnull=True),
     ).order_by('-expense_date', '-pk')
     ledger_entries = scope_queryset(
         request.user,
@@ -405,6 +499,212 @@ def salary_report(request):
 
 
 @login_required
+def vendor_report(request):
+    zero = Decimal('0')
+    decimal_amount = DecimalField(max_digits=15, decimal_places=2)
+    credit_expenses = scope_queryset(
+        request.user,
+        Expense.objects.filter(
+            payment_method='credit',
+            status__in=('submitted', 'approved'),
+        ).exclude(supplier=''),
+    )
+    vendor_names = {}
+    for supplier in credit_expenses.order_by().values_list(
+        'supplier', flat=True,
+    ).distinct():
+        vendor_names.setdefault(supplier.casefold(), supplier)
+    vendor_options = sorted(vendor_names.values(), key=str.casefold)
+
+    requested_vendor = request.GET.get('vendor', '').strip()
+    selected_vendor = vendor_names.get(requested_vendor.casefold(), '')
+    if requested_vendor and not selected_vendor:
+        messages.error(request, 'Select a vendor from the available list.')
+
+    start_date_str = request.GET.get('start_date', '').strip()
+    end_date_str = request.GET.get('end_date', '').strip()
+    try:
+        start_date = (
+            datetime.date.fromisoformat(start_date_str)
+            if start_date_str else None
+        )
+    except ValueError:
+        start_date = None
+        start_date_str = ''
+        messages.error(request, 'Enter a valid start date.')
+    try:
+        end_date = (
+            datetime.date.fromisoformat(end_date_str)
+            if end_date_str else None
+        )
+    except ValueError:
+        end_date = None
+        end_date_str = ''
+        messages.error(request, 'Enter a valid end date.')
+    if start_date and end_date and start_date > end_date:
+        start_date = end_date = None
+        start_date_str = end_date_str = ''
+        messages.error(request, 'The start date must be on or before the end date.')
+
+    summaries_by_vendor = {}
+    summary_expenses = credit_expenses.annotate(
+        paid_total=Coalesce(
+            Sum('credit_payments__amount'),
+            Value(zero),
+            output_field=decimal_amount,
+        ),
+    ).select_related('branch')
+    for expense in summary_expenses:
+        key = expense.supplier.casefold()
+        summary = summaries_by_vendor.setdefault(
+            key,
+            {
+                'supplier': vendor_names[key],
+                'credit_total': zero,
+                'paid_total': zero,
+                'outstanding': zero,
+                'expense_count': 0,
+            },
+        )
+        summary['credit_total'] += expense.amount
+        summary['paid_total'] += expense.paid_total
+        summary['outstanding'] += max(
+            expense.amount - expense.paid_total, zero,
+        )
+        summary['expense_count'] += 1
+    vendor_summaries = sorted(
+        summaries_by_vendor.values(),
+        key=lambda item: item['supplier'].casefold(),
+    )
+    total_credit = sum(
+        (item['credit_total'] for item in vendor_summaries), zero,
+    )
+    total_paid = sum(
+        (item['paid_total'] for item in vendor_summaries), zero,
+    )
+    total_outstanding = sum(
+        (item['outstanding'] for item in vendor_summaries), zero,
+    )
+    selected_summary = next(
+        (
+            item for item in vendor_summaries
+            if item['supplier'].casefold() == selected_vendor.casefold()
+        ),
+        None,
+    )
+
+    transaction_page = None
+    opening_balance = zero
+    closing_balance = zero
+    if selected_vendor:
+        selected_expenses = credit_expenses.filter(
+            supplier__iexact=selected_vendor,
+        )
+        payments = ExpenseCreditPayment.objects.filter(
+            expense__in=selected_expenses,
+        ).select_related('expense__branch', 'recorded_by')
+        if start_date:
+            prior_credit = selected_expenses.filter(
+                expense_date__lt=start_date,
+            ).aggregate(total=Sum('amount'))['total'] or zero
+            prior_payments = payments.filter(
+                payment_date__lt=start_date,
+            ).aggregate(total=Sum('amount'))['total'] or zero
+            opening_balance = prior_credit - prior_payments
+
+        statement_expenses = selected_expenses
+        statement_payments = payments
+        if start_date:
+            statement_expenses = statement_expenses.filter(
+                expense_date__gte=start_date,
+            )
+            statement_payments = statement_payments.filter(
+                payment_date__gte=start_date,
+            )
+        if end_date:
+            statement_expenses = statement_expenses.filter(
+                expense_date__lte=end_date,
+            )
+            statement_payments = statement_payments.filter(
+                payment_date__lte=end_date,
+            )
+
+        transactions = []
+        for expense in statement_expenses.select_related(
+            'branch', 'category', 'created_by',
+        ):
+            transactions.append({
+                'date': expense.expense_date,
+                'sort_order': 0,
+                'id': expense.pk,
+                'type': 'Credit expense',
+                'category': expense.display_category,
+                'description': expense.description,
+                'branch': expense.branch,
+                'reference': expense.reference or '—',
+                'method': 'Credit',
+                'charged': expense.amount,
+                'paid': zero,
+                'status': expense.get_status_display(),
+                'recorded_by': (
+                    expense.created_by.get_full_name()
+                    or expense.created_by.username
+                    if expense.created_by_id else '—'
+                ),
+            })
+        for payment in statement_payments:
+            expense = payment.expense
+            transactions.append({
+                'date': payment.payment_date,
+                'sort_order': 1,
+                'id': payment.pk,
+                'type': 'Supplier payment',
+                'category': expense.display_category,
+                'description': expense.description,
+                'branch': expense.branch,
+                'reference': payment.reference or '—',
+                'method': payment.get_payment_method_display(),
+                'charged': zero,
+                'paid': payment.amount,
+                'status': 'Paid',
+                'recorded_by': (
+                    payment.recorded_by.get_full_name()
+                    or payment.recorded_by.username
+                    if payment.recorded_by_id else '—'
+                ),
+            })
+        transactions.sort(
+            key=lambda item: (item['date'], item['sort_order'], item['id']),
+        )
+        running_balance = opening_balance
+        for item in transactions:
+            running_balance += item['charged'] - item['paid']
+            item['balance'] = running_balance
+        closing_balance = running_balance
+        transaction_page = Paginator(transactions, 50).get_page(
+            request.GET.get('page'),
+        )
+
+    return render(request, 'expenses/vendor_report.html', {
+        'vendor_options': vendor_options,
+        'vendor_summaries': vendor_summaries,
+        'selected_vendor': selected_vendor,
+        'selected_summary': selected_summary,
+        'start_date': start_date,
+        'end_date': end_date,
+        'start_date_str': start_date_str,
+        'end_date_str': end_date_str,
+        'total_credit': total_credit,
+        'total_paid': total_paid,
+        'total_outstanding': total_outstanding,
+        'transactions': transaction_page,
+        'page_obj': transaction_page,
+        'opening_balance': opening_balance,
+        'closing_balance': closing_balance,
+    })
+
+
+@login_required
 def expense_create(request):
     branch = get_entry_branch(request.user)
     if branch and branch.external_reporting:
@@ -421,7 +721,9 @@ def expense_create(request):
         )
         if form.is_valid():
             exp = form.save(commit=False)
-            exp.paid_by = request.user
+            exp.paid_by = (
+                None if exp.payment_method == 'credit' else request.user
+            )
             exp.created_by = request.user
             exp.status = 'submitted'
             exp.branch = branch
@@ -437,6 +739,136 @@ def expense_create(request):
         'form': form,
         'today': datetime.date.today().isoformat(),
         'branch': branch,
+        'supplier_names': (
+            scope_queryset(
+                request.user,
+                Expense.objects.filter(payment_method='credit'),
+            ).exclude(supplier='').values_list(
+                'supplier', flat=True,
+            ).distinct().order_by('supplier')
+        ),
+    })
+
+
+@manager_or_admin_required
+def credit_settle(request, pk):
+    expense_queryset = scope_queryset(
+        request.user,
+        Expense.objects.filter(payment_method='credit'),
+    )
+    if request.method == 'POST':
+        form = ExpenseCreditPaymentForm(request.POST)
+        if form.is_valid():
+            try:
+                with transaction.atomic():
+                    expense = get_object_or_404(
+                        expense_queryset.select_for_update(of=('self',)), pk=pk,
+                    )
+                    if expense.status != 'approved':
+                        form.add_error(
+                            None,
+                            'Approve this credit expense before recording payment.',
+                        )
+                    else:
+                        paid = expense.credit_payments.aggregate(
+                            total=Sum('amount'),
+                        )['total'] or Decimal('0')
+                        remaining = expense.amount - paid
+                        amount = form.cleaned_data['amount']
+                        locked_summary = None
+                        if (
+                            expense.branch_id
+                            and expense.branch.external_reporting
+                        ):
+                            locked_summary = BranchDailySummary.objects.select_for_update().filter(
+                                branch=expense.branch,
+                                business_date=form.cleaned_data['payment_date'],
+                            ).first()
+                        if remaining <= 0:
+                            form.add_error(
+                                None,
+                                'This credit expense has already been fully paid.',
+                            )
+                        elif form.cleaned_data['payment_date'] < expense.expense_date:
+                            form.add_error(
+                                'payment_date',
+                                'A credit payment cannot precede the expense date.',
+                            )
+                        elif amount > remaining:
+                            form.add_error(
+                                'amount',
+                                f'Payment cannot exceed the remaining balance '
+                                f'of UGX {remaining:,.2f}.',
+                            )
+                        elif (
+                            locked_summary and locked_summary.reviewed_at
+                        ):
+                            form.add_error(
+                                'payment_date',
+                                'This branch day has been reviewed and locked.',
+                            )
+                        else:
+                            payment = form.save(commit=False)
+                            payment.expense = expense
+                            payment.recorded_by = request.user
+                            payment.full_clean()
+                            payment.save()
+                            if expense.branch_id and expense.branch.external_reporting:
+                                account_by_method = {
+                                    'cash': 'cash',
+                                    'petty_cash': 'petty_cash',
+                                    'mobile_money': 'mobile_money',
+                                    'bank_transfer': 'bank_transfer',
+                                }
+                                BranchDailyTransaction.objects.create(
+                                    branch=expense.branch,
+                                    business_date=payment.payment_date,
+                                    direction='outflow',
+                                    category='operating_expense',
+                                    expense_category=(
+                                        None if expense.employee_id
+                                        else expense.category
+                                    ),
+                                    description=(
+                                        f'Credit payment to {expense.supplier}: '
+                                        f'{expense.description}'
+                                    )[:255],
+                                    account=account_by_method[
+                                        payment.payment_method
+                                    ],
+                                    amount=payment.amount,
+                                    reference=payment.reference,
+                                    entered_by=request.user,
+                                )
+                if not form.errors:
+                    messages.success(request, 'Credit payment recorded.')
+                    return redirect('expenses:list')
+            except IntegrityError:
+                form.add_error(
+                    'reference',
+                    'That reference already exists in the branch ledger for this date.',
+                )
+    else:
+        expense = get_object_or_404(expense_queryset, pk=pk)
+        if expense.status != 'approved':
+            messages.error(
+                request, 'Approve this credit expense before recording payment.',
+            )
+            return redirect('expenses:list')
+        paid = expense.credit_payments.aggregate(
+            total=Sum('amount'),
+        )['total'] or Decimal('0')
+        form = ExpenseCreditPaymentForm(initial={
+            'amount': max(expense.amount - paid, Decimal('0')),
+        })
+    expense = get_object_or_404(expense_queryset, pk=pk)
+    paid = expense.credit_payments.aggregate(
+        total=Sum('amount'),
+    )['total'] or Decimal('0')
+    return render(request, 'expenses/credit_settlement_form.html', {
+        'form': form,
+        'expense': expense,
+        'remaining': max(expense.amount - paid, Decimal('0')),
     })
 
 

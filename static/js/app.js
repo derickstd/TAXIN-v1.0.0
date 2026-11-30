@@ -22,7 +22,7 @@ function initSelect2(){
       allowClear:false,
       width:'100%',
       minimumResultsForSearch:0,
-      placeholder:function(){return jQuery(this).data('ph')||'Search or select…';}
+      placeholder:select.data('ph')||'Search or select…'
     };
     if(modal.length)options.dropdownParent=modal;
     select.select2(options);

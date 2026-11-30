@@ -6,29 +6,52 @@
 <li class="active" aria-current="page">Expenses</li>
 {% endblock %}
 {% block content %}
-<div class="stats-grid" style="margin-bottom:1rem">
-  <div class="kpi red"><div class="kpi-label">Total Expenses</div><div class="kpi-value" style="font-size:1.1rem">{{ total|floatformat:0|intcomma }}</div><div class="kpi-sub">UGX all time</div></div>
-  <div class="kpi"><div class="kpi-label">Approved</div><div class="kpi-value" style="font-size:1.1rem">{{ approved_total|floatformat:0|intcomma }}</div><div class="kpi-sub">UGX approved</div></div>
-  <div class="kpi gold"><div class="kpi-label">Pending Approval</div><div class="kpi-value" style="font-size:1.1rem">{{ pending_count }}</div><div class="kpi-sub">expenses awaiting</div></div>
+<div class="stats-grid expense-summary-grid">
+  <div class="kpi red"><div class="kpi-label">Total expenses (UGX)</div><div class="kpi-value">{{ total|floatformat:0|intcomma }}</div></div>
+  <div class="kpi"><div class="kpi-label">Approved (UGX)</div><div class="kpi-value">{{ approved_total|floatformat:0|intcomma }}</div></div>
+  <div class="kpi gold"><div class="kpi-label">Pending approval</div><div class="kpi-value">{{ pending_count }}</div></div>
 </div>
+
+{% if credit_balances %}
+<section class="card-box card-compact mb-3">
+  <div class="card-head">
+    <span><i class="fas fa-file-invoice-dollar"></i>Credit balances by supplier and category <small class="text-muted">(including pending approval)</small></span>
+    <strong class="ugx ugx-red">UGX {{ credit_balance_total|floatformat:0|intcomma }}</strong>
+  </div>
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead><tr><th>Supplier</th><th>Category</th><th class="text-r">Outstanding</th></tr></thead>
+      <tbody>
+      {% for item in credit_balances %}
+        <tr>
+          <td>{{ item.supplier }}</td>
+          <td>{{ item.category }}</td>
+          <td class="text-r ugx">{{ item.balance|floatformat:0|intcomma }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
 
 <div class="row g-3">
   <div class="col-lg-8">
-    <section class="record-filter-toolbar record-filter-toolbar--compact" aria-label="Expense search and filters">
+    <section class="record-filter-toolbar record-filter-toolbar--compact expense-filter-toolbar" aria-label="Expense search and filters">
       <div class="record-filter-toolbar__head">
         <div class="record-filter-toolbar__identity">
           <span class="record-filter-toolbar__icon"><i class="fas fa-filter" aria-hidden="true"></i></span>
           <div>
             <h2>Filter expenses</h2>
-            <p>Narrow the list by category or date range.</p>
           </div>
         </div>
         <div class="d-flex align-items-center gap-2 flex-wrap ms-auto">
-          <a href="{% url 'expenses:category_list' %}" class="btn btn-outline"><i class="fas fa-tags"></i>Manage Categories</a>
+          <a href="{% url 'expenses:vendor_report' %}" class="btn btn-outline btn-sm" aria-label="Vendor Reports" title="Vendor Reports"><i class="fas fa-store"></i><span class="expense-action-label">Vendor Reports</span></a>
+          <a href="{% url 'expenses:category_list' %}" class="btn btn-outline btn-sm" aria-label="Manage Categories" title="Manage Categories"><i class="fas fa-tags"></i><span class="expense-action-label">Manage Categories</span></a>
           {% if active_branch.external_reporting %}
-          <a href="{% url 'documents:branch_daily_expense' %}?branch={{ active_branch.pk }}&amp;open=transaction" class="btn btn-primary"><i class="fas fa-plus"></i>Branch Daily Entries</a>
+          <a href="{% url 'documents:branch_daily_expense' %}?branch={{ active_branch.pk }}&amp;open=transaction" class="btn btn-primary btn-sm" aria-label="Branch Daily Entries" title="Branch Daily Entries"><i class="fas fa-plus"></i><span class="expense-action-label">Branch Daily Entries</span></a>
           {% else %}
-          <a href="{% url 'expenses:create' %}" class="btn btn-primary"><i class="fas fa-plus"></i>Log Expense</a>
+          <a href="{% url 'expenses:create' %}" class="btn btn-primary btn-sm" aria-label="Log Expense" title="Log Expense"><i class="fas fa-plus"></i><span class="expense-action-label">Log Expense</span></a>
           {% endif %}
         </div>
       </div>
@@ -57,7 +80,7 @@
     <div class="card-box card-compact">
       <div class="tbl-wrap">
         <table class="tbl">
-          <thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Amount</th><th>Method</th><th>By</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Amount</th><th>Method</th><th>Supplier / balance</th><th>By</th><th>Status</th><th></th></tr></thead>
           <tbody>
             {% for exp in expenses %}
             <tr>
@@ -66,6 +89,12 @@
               <td style="font-size:.82rem">{{ exp.description|truncatechars:28 }}</td>
               <td style="font-size:.82rem;white-space:nowrap"><span class="ugx cash-flow-chip cash-flow-chip--out">{{ exp.amount|floatformat:0|intcomma }}</span></td>
               <td style="font-size:.75rem;color:#888">{{ exp.get_payment_method_display }}</td>
+              <td style="font-size:.75rem;color:#888">
+                {% if exp.payment_method == 'credit' %}
+                  {{ exp.supplier }}
+                  {% if exp.credit_balance > 0 %}<br><span class="ugx ugx-red">Due {{ exp.credit_balance|floatformat:0|intcomma }}</span>{% else %}<br>Paid{% endif %}
+                {% else %}—{% endif %}
+              </td>
               <td style="font-size:.75rem;color:#888">{{ exp.paid_by.get_full_name|default:"—"|truncatechars:12 }}</td>
               <td>
                 <span class="badge badge-{% if exp.status == 'approved' %}active{% elif exp.status == 'rejected' %}suspended{% else %}in_progress{% endif %}">
@@ -78,10 +107,13 @@
                   <button class="btn btn-success btn-sm">Approve</button>
                 </form>
                 {% endif %}
+                {% if exp.payment_method == 'credit' and exp.status == 'approved' and exp.credit_balance > 0 and user.is_manager_or_admin %}
+                <a class="btn btn-outline btn-sm mt-1" href="{% url 'expenses:credit_settle' exp.pk %}">Record payment</a>
+                {% endif %}
               </td>
             </tr>
             {% empty %}
-            <tr><td colspan="8"><div class="empty-state"><i class="fas fa-receipt"></i><p>No expenses logged yet. <a href="{% url 'expenses:create' %}">Log one</a></p></div></td></tr>
+            <tr><td colspan="9"><div class="empty-state"><i class="fas fa-receipt"></i><p>No expenses logged yet. <a href="{% url 'expenses:create' %}">Log one</a></p></div></td></tr>
             {% endfor %}
           </tbody>
         </table>

@@ -1,0 +1,120 @@
+{% extends 'base.html' %}
+{% load humanize %}
+{% block title %}Vendor Reports{% endblock %}
+{% block nav_exp %}active{% endblock %}
+{% block breadcrumbs %}
+<li><a href="{% url 'billing:list' %}">Finance</a></li>
+<li><a href="{% url 'expenses:list' %}">Expenses</a></li>
+<li class="active" aria-current="page">Vendor Reports</li>
+{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title"><i class="fas fa-store"></i> Vendor Reports</h1>
+    <p class="text-muted mb-0">Supplier credit purchases, payments, and current balances.</p>
+  </div>
+  <a href="{% url 'expenses:list' %}" class="btn btn-outline"><i class="fas fa-arrow-left"></i> Expenses</a>
+</div>
+
+<div class="stats-grid" style="margin-bottom:1rem">
+  <div class="kpi"><div class="kpi-label">Vendors</div><div class="kpi-value" style="font-size:1.1rem">{{ vendor_summaries|length }}</div></div>
+  <div class="kpi"><div class="kpi-label">Credit purchases</div><div class="kpi-value" style="font-size:1.1rem">UGX {{ total_credit|floatformat:0|intcomma }}</div></div>
+  <div class="kpi gold"><div class="kpi-label">Payments recorded</div><div class="kpi-value" style="font-size:1.1rem">UGX {{ total_paid|floatformat:0|intcomma }}</div></div>
+  <div class="kpi red"><div class="kpi-label">Current outstanding</div><div class="kpi-value" style="font-size:1.1rem">UGX {{ total_outstanding|floatformat:0|intcomma }}</div></div>
+</div>
+
+<section class="record-filter-toolbar record-filter-toolbar--compact" aria-label="Vendor report filters">
+  <form method="get" class="record-filter-toolbar__form" data-filter-toolbar>
+    <label class="record-filter-toolbar__field">
+      <span>Vendor</span>
+      <select name="vendor" class="form-control s2" data-ph="Choose a vendor...">
+        <option value="">All vendors</option>
+        {% for vendor in vendor_options %}
+        <option value="{{ vendor }}" {% if vendor == selected_vendor %}selected{% endif %}>{{ vendor }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="record-filter-toolbar__field">
+      <span>Transactions from</span>
+      <input type="date" name="start_date" value="{{ start_date_str }}" class="form-control">
+    </label>
+    <label class="record-filter-toolbar__field">
+      <span>Through</span>
+      <input type="date" name="end_date" value="{{ end_date_str }}" class="form-control">
+    </label>
+    <div class="record-filter-toolbar__actions">
+      <button type="submit" class="btn btn-primary" data-filter-submit><i class="fas fa-filter"></i><span>Apply</span></button>
+      <a href="{% url 'expenses:vendor_report' %}" class="btn btn-outline"><i class="fas fa-rotate-left"></i><span>Reset</span></a>
+    </div>
+  </form>
+</section>
+<p class="form-hint mt-2">Current balances cover all recorded credit transactions. Date filters apply to the selected vendor’s detailed statement.</p>
+
+<section class="card-box card-compact mt-3">
+  <div class="card-head"><i class="fas fa-list"></i> Vendor balances</div>
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>Vendor</th><th class="text-r">Credit purchases</th><th class="text-r">Paid</th><th class="text-r">Outstanding</th><th>Expenses</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for item in vendor_summaries %}
+        <tr>
+          <td>{{ item.supplier }}</td>
+          <td class="text-r ugx">{{ item.credit_total|floatformat:0|intcomma }}</td>
+          <td class="text-r ugx">{{ item.paid_total|floatformat:0|intcomma }}</td>
+          <td class="text-r ugx ugx-red">{{ item.outstanding|floatformat:0|intcomma }}</td>
+          <td>{{ item.expense_count }}</td>
+          <td>
+            <a class="btn btn-outline btn-sm" href="?vendor={{ item.supplier|urlencode }}{% if start_date_str %}&amp;start_date={{ start_date_str }}{% endif %}{% if end_date_str %}&amp;end_date={{ end_date_str }}{% endif %}">View transactions</a>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6"><div class="empty-state"><i class="fas fa-store"></i><p>No supplier credit expenses found for this branch or workspace.</p></div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% if selected_vendor %}
+<section class="card-box card-compact mt-3">
+  <div class="card-head d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <span><i class="fas fa-file-invoice-dollar"></i> Statement: {{ selected_vendor }}</span>
+    <span class="ugx ugx-red">Current outstanding: {{ selected_summary.outstanding|floatformat:0|intcomma }}</span>
+  </div>
+  <div class="card-body d-flex justify-content-between flex-wrap gap-2">
+    <span>Opening balance for selected period: <strong class="ugx">{{ opening_balance|floatformat:0|intcomma }}</strong></span>
+    <span>Closing balance for selected period: <strong class="ugx">{{ closing_balance|floatformat:0|intcomma }}</strong></span>
+  </div>
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead>
+        <tr><th>Date</th><th>Type</th><th>Category</th><th>Description</th><th>Branch</th><th>Reference</th><th>Method</th><th class="text-r">Charge</th><th class="text-r">Payment</th><th class="text-r">Balance</th><th>Status / recorded by</th></tr>
+      </thead>
+      <tbody>
+        {% for item in transactions %}
+        <tr>
+          <td style="white-space:nowrap">{{ item.date|date:'d M Y' }}</td>
+          <td>{{ item.type }}</td>
+          <td>{{ item.category }}</td>
+          <td>{{ item.description }}</td>
+          <td>{{ item.branch.name|default:'—' }}</td>
+          <td>{{ item.reference }}</td>
+          <td>{{ item.method }}</td>
+          <td class="text-r ugx">{% if item.charged %}{{ item.charged|floatformat:0|intcomma }}{% else %}—{% endif %}</td>
+          <td class="text-r ugx">{% if item.paid %}{{ item.paid|floatformat:0|intcomma }}{% else %}—{% endif %}</td>
+          <td class="text-r ugx">{{ item.balance|floatformat:0|intcomma }}</td>
+          <td>{{ item.status }}<br><small class="text-muted">{{ item.recorded_by }}</small></td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="11"><div class="empty-state"><p>No vendor transactions match this date range.</p></div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if page_obj %}{% include "components/pagination_controls.html" %}{% endif %}
+{% endblock %}

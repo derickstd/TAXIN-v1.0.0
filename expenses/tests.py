@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from django.apps import apps
 from django.db import connection
+from django.db.models import Sum
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -16,11 +17,14 @@ from core.models import Branch, Company, User
 from expenses.models import (
     EmployeeBranchPayTerms, EmployeeCompensation, Expense, ExpenseCategory,
     EmployeeServiceCommissionRate, ExpenseApprovalSettings,
+    ExpenseCreditPayment,
 )
 from expenses.utils import should_require_approval
 from expenses.views import ExpenseForm
+from documents.forms import BranchDailyTransactionForm
 from services.models import JobCard, JobCardLineItem, ServiceType
 from expenses.payroll import employee_payable_amount
+from core.branch_reporting import branch_cash_summary
 
 
 class ExpenseApprovalTests(TestCase):
@@ -30,6 +34,127 @@ class ExpenseApprovalTests(TestCase):
         self.settings = ExpenseApprovalSettings.objects.get_or_create(pk=1)[0]
         self.settings.auto_approve_under_amount = Decimal('0.00')
         self.settings.save()
+
+    def test_paid_expense_for_external_branch_creates_one_linked_ledger_entry(self):
+        company = Company.objects.create(
+            name='External Expense Co',
+            slug='external-expense-co',
+        )
+        branch = Branch.objects.create(
+            company=company,
+            name='External Branch',
+            external_reporting=True,
+        )
+        expense = Expense.objects.create(
+            expense_date=date.today(),
+            category=self.category,
+            description='Office supplies',
+            amount=Decimal('125.00'),
+            payment_method='mobile_money',
+            reference='SUP-125',
+            status='approved',
+            branch=branch,
+            created_by=self.user,
+        )
+
+        entry = BranchDailyTransaction.objects.get(source_expense=expense)
+        self.assertEqual(entry.branch, branch)
+        self.assertEqual(entry.business_date, expense.expense_date)
+        self.assertEqual(entry.direction, 'outflow')
+        self.assertEqual(entry.category, 'operating_expense')
+        self.assertEqual(entry.expense_category, self.category)
+        self.assertEqual(entry.account, 'mobile_money')
+        self.assertEqual(entry.amount, expense.amount)
+        self.assertEqual(entry.entered_by, self.user)
+        self.assertIn('SUP-125', entry.description)
+
+        expense.amount = Decimal('150.00')
+        expense.save()
+        entry.refresh_from_db()
+        self.assertEqual(entry.amount, Decimal('150.00'))
+        self.assertEqual(
+            BranchDailyTransaction.objects.filter(source_expense=expense).count(),
+            1,
+        )
+
+    def test_credit_expense_is_not_recorded_as_cash_outflow_on_expense_date(self):
+        company = Company.objects.create(
+            name='Credit Expense Co',
+            slug='credit-expense-co',
+        )
+        branch = Branch.objects.create(
+            company=company,
+            name='External Branch',
+            external_reporting=True,
+        )
+        expense = Expense.objects.create(
+            expense_date=date.today(),
+            category=self.category,
+            description='Supplies on credit',
+            amount=Decimal('125.00'),
+            supplier='Office supplier',
+            payment_method='credit',
+            status='approved',
+            branch=branch,
+            created_by=self.user,
+        )
+
+        self.assertFalse(
+            BranchDailyTransaction.objects.filter(source_expense=expense).exists(),
+        )
+        self.assertFalse(BranchDailyTransaction.objects.exists())
+
+    def test_draft_external_expense_is_mirrored_when_submitted(self):
+        company = Company.objects.create(
+            name='Draft Expense Co',
+            slug='draft-expense-co',
+        )
+        branch = Branch.objects.create(
+            company=company,
+            name='External Branch',
+            external_reporting=True,
+        )
+        expense = Expense.objects.create(
+            expense_date=date.today(),
+            category=self.category,
+            description='Pending supplies',
+            amount=Decimal('125.00'),
+            status='draft',
+            branch=branch,
+            created_by=self.user,
+        )
+        self.assertFalse(BranchDailyTransaction.objects.exists())
+
+        expense.status = 'submitted'
+        expense.save()
+
+        self.assertTrue(
+            BranchDailyTransaction.objects.filter(source_expense=expense).exists(),
+        )
+
+    def test_paid_expense_for_internal_branch_is_not_mirrored(self):
+        company = Company.objects.create(
+            name='Internal Expense Co',
+            slug='internal-expense-co',
+        )
+        branch = Branch.objects.create(
+            company=company,
+            name='Internal Branch',
+            external_reporting=False,
+        )
+        expense = Expense.objects.create(
+            expense_date=date.today(),
+            category=self.category,
+            description='Internal office supplies',
+            amount=Decimal('125.00'),
+            status='approved',
+            branch=branch,
+            created_by=self.user,
+        )
+
+        self.assertFalse(
+            BranchDailyTransaction.objects.filter(source_expense=expense).exists(),
+        )
 
     def test_should_require_approval_when_category_requires_it(self):
         self.assertTrue(should_require_approval(self.category))
@@ -96,6 +221,11 @@ class ExpenseApprovalTests(TestCase):
             f'<li><a href="{reverse("billing:list")}">Finance</a></li>',
         )
         self.assertContains(response, '<li class="active" aria-current="page">Expenses</li>')
+        self.assertContains(
+            response,
+            f'href="{reverse("expenses:vendor_report")}" class="btn btn-outline"',
+        )
+        self.assertContains(response, 'Vendor Reports')
         self.assertNotContains(response, '<div class="page-header">')
         self.assertContains(response, 'Manage Categories')
         self.assertContains(response, 'Log Expense')
@@ -930,3 +1060,282 @@ class ExistingEmployeePayMigrationTests(TestCase):
         self.assertEqual(joy_pay.salary_mode, 'percentage')
         self.assertEqual(joy_pay.salary_percentage, Decimal('31.25'))
         self.assertEqual(joy_pay.percentage_basis, 'total_inflow')
+
+    def test_follow_up_migration_seeds_pay_profiles_and_both_expense_forms(self):
+        company = Company.objects.create(
+            name='Seeded Payroll Co', slug='seeded-payroll-co',
+        )
+        taxman = Branch.objects.create(company=company, name='TAXMAN')
+        prime_focus = Branch.objects.create(
+            company=company, name='PRIME FOCUS', external_reporting=True,
+        )
+        doreen = User.objects.create_user(
+            username='asasiira.doreen',
+            password='pass1234',
+            first_name='ASASIIRA',
+            last_name='DOREEN',
+            company=company,
+            branch=taxman,
+        )
+        joy = User.objects.create_user(
+            username='joy_employee',
+            password='pass1234',
+            first_name='JOY',
+            last_name='EMPLOYEE',
+            company=company,
+            branch=prime_focus,
+        )
+        manager = User.objects.create_user(
+            username='seeded-payroll-manager',
+            password='pass1234',
+            role='ceo',
+            company=company,
+            branch=taxman,
+        )
+
+        migration = import_module(
+            'expenses.migrations.0010_seed_existing_employee_pay_profiles',
+        )
+        migration.seed_existing_employee_pay_profiles(
+            apps, SimpleNamespace(connection=connection),
+        )
+
+        doreen_terms = EmployeeBranchPayTerms.objects.get(
+            employee=doreen, branch=taxman,
+        )
+        joy_terms = EmployeeBranchPayTerms.objects.get(
+            employee=joy, branch=prime_focus,
+        )
+        self.assertEqual(doreen_terms.salary_mode, 'standard')
+        self.assertEqual(doreen_terms.salary_amount, Decimal('500000.00'))
+        self.assertEqual(joy_terms.salary_mode, 'percentage')
+        self.assertEqual(joy_terms.salary_percentage, Decimal('31.25'))
+        self.assertEqual(joy_terms.percentage_basis, 'total_inflow')
+
+        expense_form = ExpenseForm(user=manager, branch=taxman)
+        expense_employees = dict(
+            expense_form.fields['category'].choices,
+        )['Employees']
+        self.assertIn(f'employee:{doreen.pk}', [
+            value for value, label in expense_employees
+        ])
+
+        daily_form = BranchDailyTransactionForm(
+            branches=Branch.objects.filter(pk=prime_focus.pk),
+            initial={'branch': prime_focus.pk},
+            expense_only=True,
+            user=manager,
+        )
+        daily_employees = dict(
+            daily_form.fields['expense_category'].choices,
+        )['Employees']
+        self.assertIn(f'employee:{joy.pk}', [
+            value for value, label in daily_employees
+        ])
+
+        doreen_terms.salary_amount = Decimal('600000.00')
+        doreen_terms.save(update_fields=['salary_amount'])
+        migration.seed_existing_employee_pay_profiles(
+            apps, SimpleNamespace(connection=connection),
+        )
+        doreen_terms.refresh_from_db()
+        self.assertEqual(doreen_terms.salary_amount, Decimal('600000.00'))
+
+
+class CreditExpenseSettlementTests(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(
+            name='Credit Expense Co', slug='credit-expense-co',
+        )
+        self.branch = Branch.objects.create(
+            company=self.company, name='TAXMAN',
+        )
+        self.manager = User.objects.create_user(
+            username='credit-expense-manager',
+            password='pass1234',
+            role='manager',
+            company=self.company,
+            branch=self.branch,
+        )
+        self.category = ExpenseCategory.objects.create(
+            name='Office supplies', approval_required=True,
+        )
+        self.client.force_login(self.manager)
+
+    def test_vendor_report_shows_balances_and_date_filtered_running_statement(self):
+        today = timezone.localdate()
+        earlier = today - timezone.timedelta(days=2)
+        acme_expense = Expense.objects.create(
+            expense_date=earlier,
+            branch=self.branch,
+            category=self.category,
+            description='Paper order',
+            amount=Decimal('100000'),
+            supplier='Acme Supplies',
+            payment_method='credit',
+            status='approved',
+            created_by=self.manager,
+        )
+        Expense.objects.create(
+            expense_date=earlier,
+            branch=self.branch,
+            category=self.category,
+            description='Cleaning order',
+            amount=Decimal('50000'),
+            supplier='Office Mart',
+            payment_method='credit',
+            status='approved',
+            created_by=self.manager,
+        )
+        ExpenseCreditPayment.objects.create(
+            expense=acme_expense,
+            payment_date=today,
+            amount=Decimal('30000'),
+            payment_method='cash',
+            reference='ACME-PAY-001',
+            recorded_by=self.manager,
+        )
+
+        response = self.client.get(reverse('expenses:vendor_report'), {
+            'vendor': 'Acme Supplies',
+            'start_date': today.isoformat(),
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['total_credit'], Decimal('150000'))
+        self.assertEqual(response.context['total_paid'], Decimal('30000'))
+        self.assertEqual(response.context['total_outstanding'], Decimal('120000'))
+        self.assertEqual(response.context['selected_summary']['outstanding'], Decimal('70000'))
+        self.assertEqual(response.context['opening_balance'], Decimal('100000'))
+        self.assertEqual(response.context['closing_balance'], Decimal('70000'))
+        self.assertEqual(len(response.context['transactions']), 1)
+        payment = response.context['transactions'][0]
+        self.assertEqual(payment['type'], 'Supplier payment')
+        self.assertEqual(payment['reference'], 'ACME-PAY-001')
+        self.assertEqual(payment['balance'], Decimal('70000'))
+        self.assertContains(response, 'Acme Supplies')
+        self.assertContains(response, 'Office Mart')
+
+    def test_partial_settlement_caps_payments_and_updates_cash_and_supplier_balance(self):
+        today = timezone.localdate()
+        expense = Expense.objects.create(
+            expense_date=today,
+            branch=self.branch,
+            category=self.category,
+            description='Paper and toner',
+            amount=Decimal('100000'),
+            supplier='Acme Supplies',
+            payment_method='credit',
+            status='approved',
+            created_by=self.manager,
+        )
+
+        list_response = self.client.get(reverse('expenses:list'))
+        self.assertEqual(list_response.status_code, 200)
+        self.assertEqual(list_response.context['credit_balance_total'], Decimal('100000'))
+
+        settlement_url = reverse('expenses:credit_settle', args=[expense.pk])
+        first_payment = self.client.post(settlement_url, {
+            'payment_date': today.isoformat(),
+            'amount': '40000',
+            'payment_method': 'cash',
+            'reference': 'ACME-001',
+        })
+        self.assertEqual(first_payment.status_code, 302)
+        self.assertEqual(
+            ExpenseCreditPayment.objects.filter(expense=expense).aggregate(
+                total=Sum('amount'),
+            )['total'],
+            Decimal('40000'),
+        )
+        cash_summary = branch_cash_summary(self.branch, today, today)
+        self.assertEqual(cash_summary['outflow'], Decimal('40000'))
+
+        list_response = self.client.get(reverse('expenses:list'))
+        self.assertEqual(list_response.context['credit_balance_total'], Decimal('60000'))
+        self.assertContains(list_response, 'Acme Supplies')
+
+        overpayment = self.client.post(settlement_url, {
+            'payment_date': today.isoformat(),
+            'amount': '60001',
+            'payment_method': 'bank_transfer',
+            'reference': 'ACME-002',
+        })
+        self.assertEqual(overpayment.status_code, 200)
+        self.assertContains(overpayment, 'Payment cannot exceed the remaining balance')
+        self.assertEqual(
+            ExpenseCreditPayment.objects.filter(expense=expense).count(), 1,
+        )
+
+        final_payment = self.client.post(settlement_url, {
+            'payment_date': today.isoformat(),
+            'amount': '60000',
+            'payment_method': 'bank_transfer',
+            'reference': 'ACME-003',
+        })
+        self.assertEqual(final_payment.status_code, 302)
+        self.assertEqual(
+            branch_cash_summary(self.branch, today, today)['outflow'],
+            Decimal('100000'),
+        )
+        list_response = self.client.get(reverse('expenses:list'))
+        self.assertEqual(list_response.context['credit_balance_total'], Decimal('0'))
+
+    def test_credit_expense_requires_a_supplier(self):
+        response = self.client.post(reverse('expenses:create'), {
+            'expense_date': timezone.localdate().isoformat(),
+            'category': f'category:{self.category.pk}',
+            'description': 'Unidentified supplier purchase',
+            'amount': '25000',
+            'payment_method': 'credit',
+            'supplier': '',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Enter the supplier for a credit expense.')
+        self.assertFalse(Expense.objects.filter(payment_method='credit').exists())
+
+    def test_payroll_counts_credit_compensation_only_when_settled(self):
+        employee = User.objects.create_user(
+            username='credit-payroll-employee',
+            password='pass1234',
+            role='tax_officer',
+            company=self.company,
+            branch=self.branch,
+        )
+        EmployeeCompensation.objects.create(
+            employee=employee,
+            salary_mode='standard',
+            salary_amount=Decimal('100000'),
+        )
+        expense = Expense.objects.create(
+            expense_date=timezone.localdate(),
+            branch=self.branch,
+            description='Salary payable',
+            amount=Decimal('40000'),
+            supplier='Credit payroll',
+            employee=employee,
+            compensation_type='salary',
+            payment_method='credit',
+            status='approved',
+            created_by=self.manager,
+        )
+
+        report = self.client.get(reverse('expenses:salary'))
+        estimate = next(
+            item for item in report.context['pay_estimates']
+            if item['employee'] == employee
+        )
+        self.assertEqual(estimate['salary_recorded'], Decimal('0'))
+
+        self.client.post(reverse('expenses:credit_settle', args=[expense.pk]), {
+            'payment_date': timezone.localdate().isoformat(),
+            'amount': '20000',
+            'payment_method': 'cash',
+            'reference': 'PAYROLL-CREDIT-01',
+        })
+        report = self.client.get(reverse('expenses:salary'))
+        estimate = next(
+            item for item in report.context['pay_estimates']
+            if item['employee'] == employee
+        )
+        self.assertEqual(estimate['salary_recorded'], Decimal('20000'))

@@ -12,7 +12,7 @@ from services.models import ServiceType, JobCard, JobCardLineItem
 from billing.models import (
     BranchDailySummary, BranchDailyTransaction, Invoice, Payment, OtherIncome,
 )
-from expenses.models import Expense, ExpenseCategory
+from expenses.models import Expense, ExpenseCategory, ExpenseCreditPayment
 from clients.models import Client
 from .models import (
     BranchAccountTransfer, BranchBalanceSheetEntry, ClientDocument,
@@ -736,9 +736,33 @@ def _branch_daily_ledger(request, expense_only=False):
                     if summary and summary.reviewed_at:
                         form.add_error(None, 'This day has been reviewed and locked.')
                     else:
-                        entry = form.save(commit=False)
-                        entry.entered_by = request.user
-                        entry.save()
+                        if (
+                            expense_only
+                            and form.cleaned_data['payment_method'] == 'credit'
+                        ):
+                            credit_expense = Expense(
+                                expense_date=entry_date,
+                                branch=branch,
+                                category=form.cleaned_data['expense_category'],
+                                employee=form.cleaned_data.get('employee'),
+                                compensation_type=(
+                                    form.cleaned_data.get('compensation_type') or ''
+                                ),
+                                job_card=form.cleaned_data.get('job_card'),
+                                description=form.cleaned_data['description'],
+                                amount=form.cleaned_data['amount'],
+                                supplier=form.cleaned_data['supplier'],
+                                payment_method='credit',
+                                reference=form.cleaned_data.get('reference', ''),
+                                created_by=request.user,
+                                status='submitted',
+                            )
+                            credit_expense.full_clean()
+                            credit_expense.save()
+                        else:
+                            entry = form.save(commit=False)
+                            entry.entered_by = request.user
+                            entry.save()
                 if not form.errors:
                     messages.success(request, 'Daily transaction recorded.')
                     return redirect(
@@ -864,6 +888,35 @@ def _branch_daily_ledger(request, expense_only=False):
             record_type='daily_entry',
         )
 
+    external_credit_expenses = Expense.objects.filter(
+        branch__in=selected_branches.filter(external_reporting=True),
+        expense_date__range=(date_from, date_to),
+        payment_method='credit',
+        status__in=('submitted', 'approved'),
+    ).select_related('branch', 'category', 'employee', 'created_by')
+    for expense in external_credit_expenses:
+        category = (
+            expense.display_category
+            if expense.employee_id
+            else expense.category.name if expense.category_id else 'Other'
+        )
+        append_transaction(
+            branch=expense.branch,
+            business_date=expense.expense_date,
+            created_at=expense.created_at,
+            pk=expense.pk,
+            entry_type=(
+                'Credit expense' if expense.status == 'approved'
+                else 'Pending credit expense'
+            ),
+            description=f'{category} — {expense.supplier}: {expense.description}',
+            method='Credit',
+            reference=expense.reference,
+            recorded_by=user_label(expense.created_by),
+            counts_in_totals=False,
+            actions_available=False,
+        )
+
     payments = Payment.objects.filter(
         branch__in=internal_branches,
         payment_date__range=(date_from, date_to),
@@ -922,24 +975,69 @@ def _branch_daily_ledger(request, expense_only=False):
         description = expense.description
         if expense.category_id:
             description = f'{expense.category.name} — {description}'
+        if expense.payment_method == 'credit':
+            description = f'{expense.supplier} — {description}'
         append_transaction(
             branch=expense.branch,
             business_date=expense.expense_date,
             created_at=expense.created_at,
             pk=expense.pk,
             entry_type=(
-                'Approved expense' if expense.status == 'approved'
+                'Credit expense' if expense.payment_method == 'credit'
+                and expense.status == 'approved'
+                else 'Pending credit expense' if expense.payment_method == 'credit'
+                else 'Approved expense' if expense.status == 'approved'
                 else 'Pending expense'
             ),
             description=description,
             method=expense.get_payment_method_display(),
             reference=expense.reference,
             recorded_by=user_label(expense.paid_by or expense.created_by),
-            outflow=expense.amount,
-            counts_in_totals=expense.status == 'approved',
-            record_type='expense',
+            outflow=(
+                expense.amount if expense.payment_method != 'credit'
+                else zero
+            ),
+            counts_in_totals=(
+                expense.status == 'approved'
+                and expense.payment_method != 'credit'
+            ),
+            record_type=(
+                None if expense.payment_method == 'credit' else 'expense'
+            ),
+            actions_available=expense.payment_method != 'credit',
         )
 
+    credit_payments = ExpenseCreditPayment.objects.filter(
+        expense__branch__in=internal_branches,
+        expense__status='approved',
+        payment_date__range=(date_from, date_to),
+    ).select_related(
+        'expense__branch', 'expense__category', 'expense__employee', 'recorded_by',
+    )
+    for payment in credit_payments:
+        branch = payment.expense.branch
+        if (branch.pk, payment.payment_date) in summary_keys:
+            continue
+        category = (
+            payment.expense.display_category
+            if payment.expense.employee_id
+            else payment.expense.category.name
+            if payment.expense.category_id else 'Other'
+        )
+        append_transaction(
+            branch=branch,
+            business_date=payment.payment_date,
+            created_at=payment.created_at,
+            pk=payment.pk,
+            entry_type='Credit payment',
+            description=f'{category} — {payment.expense.supplier}',
+            method=payment.get_payment_method_display(),
+            reference=payment.reference,
+            recorded_by=user_label(payment.recorded_by),
+            outflow=payment.amount,
+            record_type=None,
+            actions_available=False,
+        )
     for transfer in BranchAccountTransfer.objects.filter(
         branch__in=selected_branches,
         transfer_date__range=(date_from, date_to),
@@ -1038,6 +1136,12 @@ def _branch_daily_ledger(request, expense_only=False):
             else dict(period_options)[period]
         ),
         'form': form,
+        'supplier_names': scope_queryset(
+            request.user,
+            Expense.objects.filter(payment_method='credit'),
+        ).exclude(supplier='').values_list(
+            'supplier', flat=True,
+        ).distinct().order_by('supplier'),
         'transactions': transaction_page,
         'total_inflow': total_inflow,
         'total_outflow': total_outflow,
@@ -1242,7 +1346,28 @@ def branch_account_statement(request, bank_only=False):
 
     branches = accessible_branches(request.user).order_by('name')
     branch_id = request.GET.get('branch')
-    selected_branch = get_object_or_404(branches, pk=branch_id) if branch_id else None
+    selected_branch = None
+    if branch_id:
+        try:
+            selected_branch = branches.filter(pk=int(branch_id)).first()
+        except ValueError:
+            selected_branch = None
+        if selected_branch is None:
+            messages.warning(
+                request,
+                'That branch is not available in your current workspace. '
+                'Showing your accessible account statement.',
+            )
+            filter_params = request.GET.copy()
+            filter_params.pop('branch', None)
+            statement_url = reverse(
+                'documents:branch_bank_statement'
+                if bank_only else 'documents:branch_account_statement',
+            )
+            query_string = filter_params.urlencode()
+            return redirect(
+                f'{statement_url}?{query_string}' if query_string else statement_url,
+            )
     if selected_branch is None and branches.count() == 1:
         selected_branch = branches.first()
     statement_branches = branches
@@ -1368,6 +1493,7 @@ def branch_account_statement(request, bank_only=False):
             reference=entry.reference,
             recorded_by=(
                 entry.entered_by.get_full_name() or entry.entered_by.username
+                if entry.entered_by_id else '—'
             ),
             inflow=entry.amount if entry.direction == 'inflow' else Decimal('0'),
             outflow=entry.amount if entry.direction == 'outflow' else Decimal('0'),

@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
+from django.db.models import Sum
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -10,9 +11,11 @@ from billing.models import (
 )
 from clients.models import Client
 from core.models import AuditLog, Branch, Company, User
+from core.branch_reporting import branch_cash_summary
 from expenses.models import (
     EmployeeBranchPayTerms, EmployeeCompensation,
     EmployeeServiceCommissionRate, Expense, ExpenseCategory,
+    ExpenseCreditPayment,
 )
 from documents.forms import BranchDailySummaryForm
 from documents.models import BranchAccountTransfer, BranchBalanceSheetEntry
@@ -452,6 +455,61 @@ class ExternalBranchReportTests(TestCase):
             opening_balance=Decimal('0'), cash_inflow=Decimal('999'),
             cash_outflow=Decimal('0'), closing_balance=Decimal('999'),
             submitted_by=self.manager,
+        )
+
+    def test_external_credit_expense_records_cash_only_when_settled(self):
+        today = timezone.localdate()
+        category = ExpenseCategory.objects.create(
+            name='External supplies', approval_required=True,
+        )
+        response = self.client.post(
+            reverse('documents:branch_daily_expense'),
+            {
+                'branch': self.branch.pk,
+                'business_date': today.isoformat(),
+                'direction': 'outflow',
+                'category': 'operating_expense',
+                'expense_category': f'category:{category.pk}',
+                'description': 'Printer paper',
+                'payment_method': 'credit',
+                'supplier': 'Paper House',
+                'amount': '50000',
+                'reference': 'PAPER-CREDIT-01',
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        expense = Expense.objects.get(reference='PAPER-CREDIT-01')
+        self.assertEqual(expense.status, 'submitted')
+        self.assertEqual(expense.supplier, 'Paper House')
+        self.assertFalse(BranchDailyTransaction.objects.exists())
+
+        self.client.post(reverse('expenses:approve', args=[expense.pk]))
+        payment_response = self.client.post(
+            reverse('expenses:credit_settle', args=[expense.pk]),
+            {
+                'payment_date': today.isoformat(),
+                'amount': '20000',
+                'payment_method': 'mobile_money',
+                'reference': 'PAPER-PAYMENT-01',
+            },
+        )
+
+        self.assertEqual(payment_response.status_code, 302)
+        self.assertEqual(
+            ExpenseCreditPayment.objects.filter(expense=expense).aggregate(
+                total=Sum('amount'),
+            )['total'],
+            Decimal('20000'),
+        )
+        ledger_entry = BranchDailyTransaction.objects.get(
+            reference='PAPER-PAYMENT-01',
+        )
+        self.assertEqual(ledger_entry.direction, 'outflow')
+        self.assertEqual(ledger_entry.amount, Decimal('20000'))
+        self.assertEqual(
+            branch_cash_summary(self.branch, today, today)['outflow'],
+            Decimal('20000'),
         )
 
     def test_external_daily_summaries_roll_up_for_assigned_branch_only(self):
@@ -1341,6 +1399,26 @@ class BranchAccountingReportTests(TestCase):
             branch=self.branch,
             created_by=self.user,
         )
+
+    def test_account_statement_redirects_when_branch_is_outside_user_scope(self):
+        today = timezone.localdate()
+        statement_url = reverse('documents:branch_account_statement')
+        response = self.client.get(statement_url, {
+            'branch': self.external_branch.pk,
+            'from': today.isoformat(),
+            'to': today.isoformat(),
+        }, follow=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.redirect_chain[0][0],
+            f'{statement_url}?from={today.isoformat()}&to={today.isoformat()}',
+        )
+        self.assertEqual(response.context['selected_branch'], self.branch)
+        self.assertTrue(any(
+            'not available in your current workspace' in str(message)
+            for message in response.context['messages']
+        ))
 
     def test_detailed_balance_sheet_uses_receivables_wip_and_manual_balances(self):
         today = timezone.localdate()

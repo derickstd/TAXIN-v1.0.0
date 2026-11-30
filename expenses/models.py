@@ -1,7 +1,10 @@
+from decimal import Decimal
+
 from django.db import models
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db.models import Q
+from django.utils import timezone
 from clients.models import Client
 from services.models import JobCard
 from core.models import User
@@ -171,7 +174,13 @@ class EmployeeServiceCommissionRate(models.Model):
 
 
 class Expense(models.Model):
-    METHOD = [('cash','Cash'),('mobile_money','Mobile Money'),('bank_transfer','Bank Transfer'),('petty_cash','Petty Cash')]
+    METHOD = [
+        ('cash', 'Cash'),
+        ('mobile_money', 'Mobile Money'),
+        ('bank_transfer', 'Bank Transfer'),
+        ('petty_cash', 'Petty Cash'),
+        ('credit', 'Credit'),
+    ]
     STATUS = [('draft','Draft'),('submitted','Submitted'),('approved','Approved'),('rejected','Rejected'),('reimbursed','Reimbursed')]
     COMPENSATION_TYPE = [
         ('salary', 'Salary'),
@@ -184,6 +193,7 @@ class Expense(models.Model):
     )
     description = models.TextField()
     amount = models.DecimalField(max_digits=12, decimal_places=2)
+    supplier = models.CharField(max_length=200, blank=True)
     employee = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.PROTECT,
         related_name='compensation_expenses',
@@ -191,7 +201,13 @@ class Expense(models.Model):
     compensation_type = models.CharField(
         max_length=10, choices=COMPENSATION_TYPE, blank=True, default='',
     )
-    paid_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='paid_expenses')
+    paid_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='paid_expenses',
+    )
     payment_method = models.CharField(max_length=20, choices=METHOD, default='cash')
     reference = models.CharField(max_length=100, blank=True)
     receipt_upload = models.FileField(upload_to='receipts/', blank=True, null=True)
@@ -231,9 +247,19 @@ class Expense(models.Model):
                 ),
                 name='expense_employee_compensation_type_consistent',
             ),
+            models.CheckConstraint(
+                condition=(
+                    ~Q(payment_method='credit') | Q(supplier__gt='')
+                ),
+                name='expense_credit_requires_supplier',
+            ),
         ]
 
     def clean(self):
+        if self.payment_method == 'credit' and not self.supplier.strip():
+            raise ValidationError({
+                'supplier': 'Enter the supplier for a credit expense.',
+            })
         if self.employee_id and not self.compensation_type:
             raise ValidationError({
                 'compensation_type': (
@@ -278,3 +304,62 @@ class Expense(models.Model):
 
     def __str__(self):
         return f"{self.display_category} — UGX {self.amount:,.0f} on {self.expense_date}"
+
+
+class ExpenseCreditPayment(models.Model):
+    expense = models.ForeignKey(
+        Expense, on_delete=models.PROTECT, related_name='credit_payments',
+    )
+    payment_date = models.DateField()
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('0.01'))],
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=[method for method in Expense.METHOD if method[0] != 'credit'],
+    )
+    reference = models.CharField(max_length=100, blank=True)
+    recorded_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='recorded_expense_credit_payments',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['payment_date', 'pk']
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name='expense_credit_payment_amount_positive',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['payment_date']),
+        ]
+
+    def clean(self):
+        if self.expense_id and self.expense.payment_method != 'credit':
+            raise ValidationError({
+                'expense': 'Payments can only settle credit expenses.',
+            })
+        if self.payment_date and self.payment_date > timezone.localdate():
+            raise ValidationError({
+                'payment_date': 'A credit payment cannot be dated in the future.',
+            })
+        if (
+            self.expense_id and self.payment_date
+            and self.payment_date < self.expense.expense_date
+        ):
+            raise ValidationError({
+                'payment_date': 'A credit payment cannot precede the expense date.',
+            })
+
+    def __str__(self):
+        return (
+            f'{self.expense.supplier} — UGX {self.amount:,.0f} '
+            f'on {self.payment_date}'
+        )

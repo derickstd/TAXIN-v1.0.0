@@ -12,7 +12,7 @@ from services.models import JobCard, JobCardLineItem
 
 from .models import (
     EmployeeBranchPayTerms, EmployeeCompensation,
-    EmployeeServiceCommissionRate, Expense,
+    EmployeeServiceCommissionRate, Expense, ExpenseCreditPayment,
 )
 
 
@@ -105,11 +105,22 @@ def employee_commission_payable(
         job_card=job_card,
         compensation_type='commission',
         status__in=['submitted', 'approved', 'reimbursed'],
-    )
+        branch_daily_entry__isnull=True,
+    ).exclude(payment_method='credit')
     if exclude_expense_id:
         recorded_expenses = recorded_expenses.exclude(pk=exclude_expense_id)
     paid_expenses = sum(
         recorded_expenses.values_list('amount', flat=True), ZERO,
+    )
+    credit_payments = ExpenseCreditPayment.objects.filter(
+        expense__employee=employee,
+        expense__branch=branch,
+        expense__job_card=job_card,
+        expense__compensation_type='commission',
+        expense__status__in=['submitted', 'approved', 'reimbursed'],
+    )
+    paid_credit_expenses = sum(
+        credit_payments.values_list('amount', flat=True), ZERO,
     )
     recorded_ledger = BranchDailyTransaction.objects.filter(
         employee=employee,
@@ -124,7 +135,9 @@ def employee_commission_payable(
     paid_ledger = sum(
         recorded_ledger.values_list('amount', flat=True), ZERO,
     )
-    return max(earned - paid_expenses - paid_ledger, ZERO).quantize(
+    return max(
+        earned - paid_expenses - paid_credit_expenses - paid_ledger, ZERO,
+    ).quantize(
         Decimal('0.01'), rounding=ROUND_HALF_UP,
     )
 
@@ -257,9 +270,34 @@ def employee_pay_estimates(user, employees, as_of):
         compensation_type='salary',
         status__in=recorded_statuses,
         expense_date__range=(month_start, as_of),
-    )
+        branch_daily_entry__isnull=True,
+    ).exclude(payment_method='credit')
     for employee_id, branch_id, amount in salary_expenses.values_list(
         'employee_id', 'branch_id', 'amount',
+    ):
+        salary_recorded[(employee_id, branch_id)] += amount
+        candidate_keys.add((employee_id, branch_id))
+    salary_credit_expenses = Expense.objects.filter(
+        employee__in=employees,
+        branch__in=branches,
+        compensation_type='salary',
+        payment_method='credit',
+        status__in=recorded_statuses,
+        expense_date__range=(month_start, as_of),
+    )
+    for employee_id, branch_id in salary_credit_expenses.values_list(
+        'employee_id', 'branch_id',
+    ).distinct():
+        candidate_keys.add((employee_id, branch_id))
+    salary_credit_payments = ExpenseCreditPayment.objects.filter(
+        expense__employee__in=employees,
+        expense__branch__in=branches,
+        expense__compensation_type='salary',
+        expense__status__in=recorded_statuses,
+        payment_date__range=(month_start, as_of),
+    )
+    for employee_id, branch_id, amount in salary_credit_payments.values_list(
+        'expense__employee_id', 'expense__branch_id', 'amount',
     ):
         salary_recorded[(employee_id, branch_id)] += amount
         candidate_keys.add((employee_id, branch_id))
@@ -284,7 +322,8 @@ def employee_pay_estimates(user, employees, as_of):
             job_card_id__in=job_card_ids,
             compensation_type='commission',
             status__in=recorded_statuses,
-        )
+            branch_daily_entry__isnull=True,
+        ).exclude(payment_method='credit')
         for employee_id, branch_id, amount in commission_expenses.values_list(
             'employee_id', 'branch_id', 'amount',
         ):
@@ -297,6 +336,17 @@ def employee_pay_estimates(user, employees, as_of):
         )
         for employee_id, branch_id, amount in commission_ledger.values_list(
             'employee_id', 'branch_id', 'amount',
+        ):
+            commission_recorded[(employee_id, branch_id)] += amount
+        commission_credit_payments = ExpenseCreditPayment.objects.filter(
+            expense__employee__in=employees,
+            expense__branch__in=branches,
+            expense__job_card_id__in=job_card_ids,
+            expense__compensation_type='commission',
+            expense__status__in=recorded_statuses,
+        )
+        for employee_id, branch_id, amount in commission_credit_payments.values_list(
+            'expense__employee_id', 'expense__branch_id', 'amount',
         ):
             commission_recorded[(employee_id, branch_id)] += amount
 

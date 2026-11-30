@@ -68,9 +68,17 @@
           <input type="number" name="amount" value="{{ form.amount.value|default_if_none:'' }}" class="form-control{% if form.amount.errors %} is-invalid{% endif %}" aria-invalid="{% if form.amount.errors %}true{% else %}false{% endif %}" id="expenseAmount" placeholder="e.g. 50,000" min="0" required>
           {% for error in form.amount.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
         </div>
+        <div id="supplierField" hidden>
+          <label class="form-label">Supplier <span class="req">*</span></label>
+          {{ form.supplier }}
+          <datalist id="creditSupplierOptions">
+            {% for supplier in supplier_names %}<option value="{{ supplier }}">{% endfor %}
+          </datalist>
+          {% for error in form.supplier.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
+        </div>
         <div>
           <label class="form-label">Payment Method</label>
-          <select name="payment_method" class="form-ctrl s2{% if form.payment_method.errors %} is-invalid{% endif %}" aria-invalid="{% if form.payment_method.errors %}true{% else %}false{% endif %}" data-ph="Select method">
+          <select name="payment_method" id="expensePaymentMethod" class="form-ctrl s2{% if form.payment_method.errors %} is-invalid{% endif %}" aria-invalid="{% if form.payment_method.errors %}true{% else %}false{% endif %}" data-ph="Select method">
             {% for val,label in form.fields.payment_method.choices %}<option value="{{ val }}"{% if form.payment_method.value == val %} selected{% endif %}>{{ label }}</option>{% endfor %}
           </select>
           {% for error in form.payment_method.errors %}<div class="err-msg">{{ error }}</div>{% endfor %}
@@ -167,6 +175,18 @@ const jobCardSelect = document.getElementById('id_job_card');
 const expenseAmount = document.getElementById('expenseAmount');
 const expenseDate = document.querySelector('[name="expense_date"]');
 const payableAmountHint = document.getElementById('payableAmountHint');
+const expensePaymentMethod = document.getElementById('expensePaymentMethod');
+const supplierField = document.getElementById('supplierField');
+const supplierInput = document.getElementById('id_supplier');
+
+function updateCreditFields() {
+  const isCredit = expensePaymentMethod.value === 'credit';
+  supplierField.hidden = !isCredit;
+  supplierInput.required = isCredit;
+}
+
+$(expensePaymentMethod).on('change', updateCreditFields);
+updateCreditFields();
 
 function updateEmployeeExpense() {
   const selectedValue = categorySelect.value;

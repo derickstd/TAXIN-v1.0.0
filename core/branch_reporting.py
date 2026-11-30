@@ -5,7 +5,7 @@ from django.db.models import Count, Sum
 from billing.models import (
     BranchDailySummary, BranchDailyTransaction, OtherIncome, Payment,
 )
-from expenses.models import Expense
+from expenses.models import Expense, ExpenseCreditPayment
 from .branch_access import accessible_branches
 
 
@@ -162,15 +162,22 @@ def branch_cash_summary(branch, date_from, date_to):
     payments = Payment.objects.filter(branch=branch)
     other_income = OtherIncome.objects.filter(branch=branch)
     expenses = Expense.objects.filter(branch=branch, status='approved')
+    cash_expenses = expenses.exclude(payment_method='credit')
+    credit_payments = ExpenseCreditPayment.objects.filter(
+        expense__branch=branch, expense__status='approved',
+    )
     period_payments = payments.filter(
         payment_date__range=(date_from, date_to),
     ).exclude(payment_date__in=summary_dates)
     period_income = other_income.filter(
         income_date__range=(date_from, date_to),
     ).exclude(income_date__in=summary_dates)
-    period_expenses = expenses.filter(
+    period_expenses = cash_expenses.filter(
         expense_date__range=(date_from, date_to),
     ).exclude(expense_date__in=summary_dates)
+    period_credit_payments = credit_payments.filter(
+        payment_date__range=(date_from, date_to),
+    ).exclude(payment_date__in=summary_dates)
     period_summaries = summaries.filter(business_date__range=(date_from, date_to))
     customer_receipts = _sum(period_payments, 'amount')
     period_capital_injections = _sum(
@@ -179,16 +186,27 @@ def branch_cash_summary(branch, date_from, date_to):
     other_receipts = _sum(
         period_income.exclude(category='capital_injection'), 'amount',
     )
-    outflow = _sum(period_expenses, 'amount')
+    outflow = (
+        _sum(period_expenses, 'amount')
+        + _sum(period_credit_payments, 'amount')
+    )
     period_drawings = _sum(
         period_expenses.filter(category__name__iexact='Drawing'), 'amount',
+    ) + _sum(
+        period_credit_payments.filter(
+            expense__category__name__iexact='Drawing',
+        ),
+        'amount',
     )
     previous_summary = summaries.filter(
         business_date__lt=date_from,
     ).order_by('-business_date').first()
     historical_payments = payments.filter(payment_date__lt=date_from)
     historical_income = other_income.filter(income_date__lt=date_from)
-    historical_expenses = expenses.filter(expense_date__lt=date_from)
+    historical_expenses = cash_expenses.filter(expense_date__lt=date_from)
+    historical_credit_payments = credit_payments.filter(
+        payment_date__lt=date_from,
+    )
     if previous_summary:
         historical_payments = historical_payments.filter(
             payment_date__gt=previous_summary.business_date,
@@ -199,11 +217,20 @@ def branch_cash_summary(branch, date_from, date_to):
         historical_expenses = historical_expenses.filter(
             expense_date__gt=previous_summary.business_date,
         )
+        historical_credit_payments = historical_credit_payments.filter(
+            payment_date__gt=previous_summary.business_date,
+        )
     opening = (
         (previous_summary.closing_balance if previous_summary else ZERO)
         + _sum(historical_payments.exclude(payment_date__in=summary_dates), 'amount')
         + _sum(historical_income.exclude(income_date__in=summary_dates), 'amount')
         - _sum(historical_expenses.exclude(expense_date__in=summary_dates), 'amount')
+        - _sum(
+            historical_credit_payments.exclude(
+                payment_date__in=summary_dates,
+            ),
+            'amount',
+        )
     )
     first_summary = period_summaries.order_by('business_date').first()
     if not previous_summary and first_summary and first_summary.business_date == date_from:
@@ -214,7 +241,7 @@ def branch_cash_summary(branch, date_from, date_to):
         expenses.filter(
             category__name__iexact='Drawing',
             expense_date__in=period_summaries.values('business_date'),
-        ),
+        ).exclude(payment_method='credit'),
         'amount',
     )
     summarized_capital_injections = _sum(
@@ -244,12 +271,19 @@ def branch_cash_summary(branch, date_from, date_to):
         later_expenses = expenses.filter(
             expense_date__gt=latest_summary.business_date,
             expense_date__lte=date_to,
-        ).exclude(expense_date__in=summary_dates)
+        ).exclude(
+            expense_date__in=summary_dates,
+        ).exclude(payment_method='credit')
+        later_credit_payments = credit_payments.filter(
+            payment_date__gt=latest_summary.business_date,
+            payment_date__lte=date_to,
+        ).exclude(payment_date__in=summary_dates)
         closing = (
             latest_summary.closing_balance
             + _sum(later_payments, 'amount')
             + _sum(later_income, 'amount')
             - _sum(later_expenses, 'amount')
+            - _sum(later_credit_payments, 'amount')
         )
     else:
         closing = opening + inflow - outflow
@@ -271,7 +305,8 @@ def branch_cash_summary(branch, date_from, date_to):
         'closing_cash': closing,
         'entry_count': (
             period_payments.count() + period_income.count()
-            + period_expenses.count() + period_summaries.count()
+            + period_expenses.count() + period_credit_payments.count()
+            + period_summaries.count()
         ),
         'reconciliation_difference': sum(
             (summary.reconciliation_difference for summary in period_summaries), ZERO,

@@ -524,7 +524,7 @@ body:not([data-theme="dark"]) .dashboard-shell .hero-panel__value{color:#164e63}
 .hero-mini-bars{display:flex;align-items:flex-end;gap:.45rem;height:4rem}
 .hero-mini-bars span{display:block;flex:1;border-radius:.55rem .55rem 0 0;background:linear-gradient(180deg, rgba(52,211,153,.95), rgba(96,165,250,.8));min-height:1rem}
 
-.dashboard-two-col{display:grid;gap:1rem;margin-bottom:.75rem;align-items:start;grid-template-columns:minmax(560px,1.25fr) 1fr}
+.dashboard-two-col{display:grid;gap:1rem;margin-bottom:.75rem;align-items:start;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
 .dashboard-left-col,
 .dashboard-right-col{display:flex;flex-direction:column;gap:.75rem}
 .dashboard-left-col{min-width:0}
@@ -534,7 +534,7 @@ body:not([data-theme="dark"]) .dashboard-shell .hero-panel__value{color:#164e63}
 .dashboard-two-col .dashboard-other-income-card{width:100%}
 
 @media (max-width:1100px){
-  .dashboard-two-col{grid-template-columns:minmax(420px,1fr) 1fr}
+  .dashboard-two-col{grid-template-columns:1fr}
 }
 @media (max-width:900px){
   .dashboard-two-col{grid-template-columns:1fr}
@@ -602,17 +602,17 @@ body:not([data-theme="dark"]) .dashboard-shell .hero-panel__value{color:#164e63}
   display:flex;align-items:center;justify-content:space-between;
   gap:.5rem;flex-wrap:wrap}
 
-.dashboard-calendar-card{overflow:hidden;max-height:calc(100vh - 12rem);display:flex;flex-direction:column}
+.dashboard-calendar-card{overflow:hidden;display:flex;flex-direction:column;min-width:0}
 .dashboard-calendar-header{display:flex;justify-content:space-between;align-items:center;padding:.75rem 1rem;font-size:.95rem;gap:1rem;flex-wrap:wrap}
 .dashboard-calendar-header .btn-sm{padding:.3rem .55rem;font-size:.82rem}
 .dashboard-calendar-header strong#cal_label{font-size:1rem}
-.dashboard-calendar-body{padding:.75rem;min-height:0;flex:1 1 auto;overflow:auto;max-height:min(70vh, 560px)}
-.dashboard-calendar-table{width:100%;border-collapse:collapse;table-layout:fixed}
+.dashboard-calendar-body{padding:.75rem;min-height:0;min-width:0;flex:1 1 auto}
+.dashboard-calendar-table{width:100%;min-width:0;border-collapse:collapse;table-layout:fixed}
 .dashboard-calendar-weekday{padding:.4rem .3rem;text-align:left;font-size:.68rem;color:#475569;text-transform:uppercase;letter-spacing:.08em;border-bottom:1px solid rgba(148,163,184,.18)}
 .dashboard-calendar-cell{vertical-align:top;padding:.25rem;border:none;background:transparent;transition:transform .22s ease,box-shadow .22s ease,background-color .22s ease;}
 .dashboard-calendar-cell.no-data .dashboard-calendar-day{background:rgba(248,250,252,.9);box-shadow:inset 0 0 0 1px rgba(148,163,184,.08);cursor:default}
 .dashboard-calendar-cell.no-data .day-number{background:rgba(241,245,249,.95);color:#64748b}
-.dashboard-calendar-day{display:flex;width:100%;min-height:clamp(84px, 9vh, 112px);padding:.6rem;border-radius:1rem;background:linear-gradient(180deg, rgba(255,255,255,.95), rgba(245,247,250,.96));box-shadow:0 12px 24px rgba(15,23,42,.08), inset 0 1px 0 rgba(255,255,255,.75);transition:transform .26s ease,box-shadow .26s ease,background .26s ease,filter .26s ease;cursor:pointer;flex-direction:column;justify-content:space-between}
+.dashboard-calendar-day{display:flex;width:100%;min-height:clamp(48px, 7vh, 84px);padding:.45rem;border-radius:1rem;background:linear-gradient(180deg, rgba(255,255,255,.95), rgba(245,247,250,.96));box-shadow:0 12px 24px rgba(15,23,42,.08), inset 0 1px 0 rgba(255,255,255,.75);transition:transform .26s ease,box-shadow .26s ease,background .26s ease,filter .26s ease;cursor:pointer;flex-direction:column;justify-content:space-between}
 .dashboard-calendar-cell.positive{background:rgba(236,253,245,.18)}
 .dashboard-calendar-cell.negative{background:rgba(255,236,236,.18)}
 .dashboard-calendar-cell.neutral{background:rgba(248,250,252,.12)}
@@ -844,6 +844,15 @@ a.kpi:hover,a.kpi-card:hover{transform:translateY(-2px);box-shadow:0 6px 20px rg
   .tbl,.table,.table-taxman{min-width:680px}
   .tbl th,.table th,.table-taxman th{font-size:.66rem;padding:.6rem .65rem}
   .tbl td,.table td,.table-taxman td{padding:.55rem .65rem}
+}
+@media (max-width:760px){
+  .dashboard-calendar-table{min-width:0}
+  .dashboard-calendar-weekday{padding:.3rem .1rem;font-size:.58rem;letter-spacing:.03em}
+  .dashboard-calendar-cell{padding:.12rem}
+  .dashboard-calendar-day{min-height:clamp(42px,6vh,60px);padding:.25rem;border-radius:.5rem}
+  .dashboard-calendar-day .day-number{width:20px;height:20px;font-size:.7rem}
+  .dashboard-calendar-day .metric-row{font-size:.52rem}
+  .dashboard-calendar-day .metric-value{min-width:0}
 }
 
 /* ── FORM ELEMENTS ── */
@@ -1336,9 +1345,28 @@ input[type=file].form-control{padding:.38rem .65rem}
 /* ── PRINT ── */
 @media print{
   .sidebar,.topbar,.no-print,.btn,.alert,.reminder-bar{display:none!important}
-  .main{margin-left:0!important}
+  .main{
+    display:block!important;
+    width:100%;
+    max-width:none!important;
+    min-height:0;
+    margin-left:0!important;
+  }
+  .page-body{
+    display:block;
+    width:100%;
+    max-width:none;
+    min-height:0;
+    padding:0;
+    overflow:visible!important;
+    animation:none!important;
+    transition:none!important;
+    opacity:1!important;
+    transform:none!important;
+  }
+  .page-body *{animation:none!important;transition:none!important}
   .card,.card-box{box-shadow:none!important;border:1px solid #ddd!important}
-  body{background:#fff}.page-body{padding:0}
+  body{background:#fff}
 }
 
 /* ── DOC TYPE BUTTON SELECTOR ── */
@@ -2330,6 +2358,85 @@ body[data-theme="dark"] .modal-box{box-shadow:0 8px 24px rgba(0,0,0,.3)}
   .stats-grid,.cards-grid-2,.cards-grid-3,.g2,.g3,.g4,
   .form-grid-2{grid-template-columns:minmax(0,1fr)}
   .field-span-2{grid-column:auto}
+}
+
+.expense-summary-grid{
+  grid-template-columns:repeat(3,minmax(0,190px));
+  gap:.55rem;
+  margin-bottom:.65rem!important;
+}
+.expense-summary-grid .kpi{padding:.42rem .6rem}
+.expense-summary-grid .kpi-label{margin-bottom:.12rem}
+.expense-summary-grid .kpi-value{font-size:.98rem!important}
+.record-filter-toolbar.expense-filter-toolbar{
+  gap:.55rem;
+  margin-bottom:.6rem;
+  padding:.75rem .85rem;
+  border-radius:12px;
+  box-shadow:none;
+}
+.record-filter-toolbar.expense-filter-toolbar::before{left:.85rem;right:.85rem}
+.expense-filter-toolbar .record-filter-toolbar__head{align-items:center;gap:.55rem}
+.expense-filter-toolbar .record-filter-toolbar__head>.d-flex{gap:.35rem!important}
+.expense-filter-toolbar .record-filter-toolbar__identity{gap:.55rem}
+.expense-filter-toolbar .record-filter-toolbar__icon{
+  flex-basis:1.9rem;
+  width:1.9rem;
+  height:1.9rem;
+  border-radius:8px;
+  font-size:.78rem;
+}
+.expense-filter-toolbar .record-filter-toolbar__identity h2{font-size:.88rem}
+.expense-filter-toolbar .record-filter-toolbar__head .btn{
+  padding:.34rem .5rem;
+  border-radius:8px;
+  font-size:.73rem;
+}
+.expense-filter-toolbar .record-filter-toolbar__form--expenses{
+  grid-template-columns:minmax(0,1.3fr) repeat(2,minmax(85px,.7fr)) auto;
+  gap:.45rem;
+}
+.expense-filter-toolbar .record-filter-toolbar__field{gap:.25rem}
+.expense-filter-toolbar .record-filter-toolbar__field .form-control,
+.expense-filter-toolbar .record-filter-toolbar__field .form-select{
+  min-height:36px;
+  border-radius:8px;
+  font-size:.78rem;
+}
+.expense-filter-toolbar .record-filter-toolbar__actions .btn{
+  min-height:36px;
+  padding:.38rem .55rem;
+  border-radius:8px;
+  font-size:.76rem;
+}
+@media(max-width:760px){
+  .record-filter-toolbar.expense-filter-toolbar{padding:.65rem}
+  .expense-filter-toolbar .record-filter-toolbar__head{
+    align-items:center;
+    flex-wrap:nowrap;
+  }
+  .expense-filter-toolbar .record-filter-toolbar__head>.d-flex{
+    flex:0 0 auto;
+    width:auto;
+    margin-left:auto!important;
+    flex-wrap:nowrap!important;
+    justify-content:flex-start;
+  }
+  .expense-filter-toolbar .record-filter-toolbar__head .btn{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    width:34px;
+    height:34px;
+    padding:.3rem;
+  }
+  .expense-filter-toolbar .expense-action-label{display:none}
+  .expense-filter-toolbar .record-filter-toolbar__form--expenses{
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+  .expense-filter-toolbar .record-filter-toolbar__form--expenses .record-filter-toolbar__field:first-child,
+  .expense-filter-toolbar .record-filter-toolbar__actions{grid-column:1/-1}
+  .expense-filter-toolbar .record-filter-toolbar__actions .btn{flex:1}
   .payment-report-summary{grid-template-columns:minmax(0,1fr)}
   .record-filter-toolbar__form--receipts{grid-template-columns:minmax(0,1fr)}
   .payment-receipt-filters__primary,
