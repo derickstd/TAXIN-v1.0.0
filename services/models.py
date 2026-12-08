@@ -101,6 +101,35 @@ class JobCard(models.Model):
         ordering = ['-created_at']
 
     def save(self, *args, **kwargs):
+        if self.branch_id is None:
+            from core.branch_access import get_taxman_branch
+
+            company_ids = []
+            if self.client_id:
+                client = self.client
+                if client.branch_id:
+                    company_ids.append(client.branch.company_id)
+                for user in (client.created_by, client.assigned_officer):
+                    if user:
+                        company_id = user.company_id
+                        if not company_id and user.branch_id:
+                            company_id = user.branch.company_id
+                        if company_id:
+                            company_ids.append(company_id)
+            for user in (self.created_by, self.assigned_to):
+                if user:
+                    company_id = user.company_id
+                    if not company_id and user.branch_id:
+                        company_id = user.branch.company_id
+                    if company_id:
+                        company_ids.append(company_id)
+            for company_id in company_ids:
+                branch = get_taxman_branch(company_id)
+                if branch:
+                    self.branch = branch
+                    if kwargs.get('update_fields') is not None:
+                        kwargs['update_fields'] = set(kwargs['update_fields']) | {'branch'}
+                    break
         if not self.job_number:
             from django.db.models import Max
             year = timezone.now().year

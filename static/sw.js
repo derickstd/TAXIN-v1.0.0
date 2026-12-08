@@ -1,5 +1,5 @@
 /* Taxman256 Service Worker */
-const CACHE = 'taxman256-v2';
+const CACHE = 'taxman256-v3';
 const STATIC = [
   '/static/css/app.css',
   '/static/js/app.js',
@@ -19,7 +19,9 @@ const OFFLINE_URL = '/offline/';
 self.addEventListener('install', function(e) {
   e.waitUntil(
     caches.open(CACHE).then(function(cache) {
-      return cache.addAll(STATIC).catch(function() {});
+      return cache.add(OFFLINE_URL).then(function() {
+        return cache.addAll(STATIC).catch(function() {});
+      });
     }).then(function() {
       return self.skipWaiting();
     })
@@ -72,17 +74,11 @@ self.addEventListener('fetch', function(e) {
     return;
   }
 
-  /* HTML pages → network first, fall back to offline page */
+  /* Dynamic pages may contain private data or one-time CSRF tokens. */
   if (req.headers.get('accept') && req.headers.get('accept').includes('text/html')) {
     e.respondWith(
-      fetch(req).then(function(res) {
-        var clone = res.clone();
-        caches.open(CACHE).then(function(c) { c.put(req, clone); });
-        return res;
-      }).catch(function() {
-        return caches.match(req).then(function(cached) {
-          return cached || caches.match(OFFLINE_URL);
-        });
+      fetch(req).catch(function() {
+        return caches.match(OFFLINE_URL);
       })
     );
     return;

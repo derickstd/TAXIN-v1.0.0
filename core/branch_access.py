@@ -7,6 +7,14 @@ def has_company_wide_branch_access(user):
     return user.is_superuser or user.role in ('admin', 'ceo')
 
 
+def get_taxman_branch(company_id):
+    if not company_id:
+        return None
+    return Branch.objects.filter(
+        company_id=company_id, name__iexact='TAXMAN',
+    ).first()
+
+
 def accessible_branches(user):
     active_branch_id = getattr(user, 'active_branch_id', None)
     if active_branch_id:

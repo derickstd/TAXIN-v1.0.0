@@ -27,6 +27,23 @@ from expenses.payroll import employee_payable_amount
 from core.branch_reporting import branch_cash_summary
 
 
+class DefaultExpenseCategoryMigrationTests(TestCase):
+    def test_standard_expense_categories_are_available(self):
+        office_rent = ExpenseCategory.objects.get(name='Office Rent')
+        self.assertTrue(
+            ExpenseCategory.objects.filter(
+                name='Drawing',
+                is_active=True,
+            ).exists(),
+        )
+        user = User.objects.create_user(username='category-form-user')
+        category_groups = dict(ExpenseForm(user=user).fields['category'].choices)
+        self.assertIn(
+            (f'category:{office_rent.pk}', 'Office Rent'),
+            category_groups['Expense categories'],
+        )
+
+
 class ExpenseApprovalTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='expense_user', password='pass123')

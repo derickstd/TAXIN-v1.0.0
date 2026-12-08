@@ -32,6 +32,21 @@ class Client(models.Model):
         ordering = ['-created_at']
 
     def save(self, *args, **kwargs):
+        if self.branch_id is None:
+            from core.branch_access import get_taxman_branch
+
+            for user in (self.created_by, self.assigned_officer):
+                if not user:
+                    continue
+                company_id = user.company_id
+                if not company_id and user.branch_id:
+                    company_id = user.branch.company_id
+                branch = get_taxman_branch(company_id)
+                if branch:
+                    self.branch = branch
+                    if kwargs.get('update_fields') is not None:
+                        kwargs['update_fields'] = set(kwargs['update_fields']) | {'branch'}
+                    break
         if not self.client_id:
             from django.db.models import Max
             max_id = Client.objects.aggregate(m=Max('id'))['m'] or 0

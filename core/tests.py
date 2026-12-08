@@ -60,9 +60,11 @@ class PreNovemberTaxmanBranchMigrationTests(TestCase):
         )
         Client.objects.filter(pk=old_client.pk).update(
             date_registered=date(2026, 10, 31),
+            branch=None,
         )
         Client.objects.filter(pk=cutoff_client.pk).update(
             date_registered=date(2026, 11, 1),
+            branch=None,
         )
         Client.objects.filter(pk=assigned_client.pk).update(
             date_registered=date(2026, 10, 31),
@@ -100,6 +102,7 @@ class PreNovemberTaxmanBranchMigrationTests(TestCase):
         job = JobCard.objects.create(client=old_client, created_by=user)
         JobCard.objects.filter(pk=job.pk).update(
             created_at=timezone.make_aware(datetime(2026, 10, 31, 12)),
+            branch=None,
         )
         expense = Expense.objects.create(
             expense_date=date(2026, 10, 31),
@@ -131,6 +134,54 @@ class PreNovemberTaxmanBranchMigrationTests(TestCase):
         self.assertIsNone(cutoff_client.branch_id)
         self.assertEqual(assigned_client.branch_id, other_branch.pk)
         self.assertEqual(assigned_invoice.branch_id, other_branch.pk)
+
+
+class UnassignedTaxmanBranchTests(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(
+            name='Taxman Default Co',
+            slug='taxman-default-co',
+        )
+        self.taxman = Branch.objects.create(
+            company=self.company,
+            name='TAXMAN',
+        )
+        self.user = User.objects.create_user(
+            username='taxman-default-user',
+            password='pass1234',
+            company=self.company,
+        )
+
+    def test_new_unassigned_clients_and_jobs_use_taxman_branch(self):
+        client = Client.objects.create(
+            full_name='Default Branch Client',
+            phone_primary='+256700111225',
+            created_by=self.user,
+        )
+        job = JobCard.objects.create(client=client, created_by=self.user)
+
+        self.assertEqual(client.branch_id, self.taxman.pk)
+        self.assertEqual(job.branch_id, self.taxman.pk)
+
+    def test_migration_backfills_unassigned_clients_and_jobs(self):
+        client = Client.objects.create(
+            full_name='Migration Branch Client',
+            phone_primary='+256700111226',
+            created_by=self.user,
+        )
+        job = JobCard.objects.create(client=client, created_by=self.user)
+        Client.objects.filter(pk=client.pk).update(branch=None)
+        JobCard.objects.filter(pk=job.pk).update(branch=None)
+
+        migration = import_module(
+            'core.migrations.0022_assign_unassigned_clients_and_jobs_to_taxman',
+        )
+        migration.assign_unassigned_clients_and_jobs(apps, None)
+
+        client.refresh_from_db()
+        job.refresh_from_db()
+        self.assertEqual(client.branch_id, self.taxman.pk)
+        self.assertEqual(job.branch_id, self.taxman.pk)
 
 
 class LogoutViewTests(TestCase):
