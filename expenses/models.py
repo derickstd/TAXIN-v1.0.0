@@ -293,6 +293,23 @@ class Expense(models.Model):
                 'job_card': 'The selected job card belongs to a different branch.',
             })
 
+    def save(self, *args, **kwargs):
+        if self.branch_id is None:
+            from core.branch_access import get_taxman_branch_for_record
+
+            branch = get_taxman_branch_for_record(
+                self.job_card,
+                self.client,
+                self.paid_by,
+                self.created_by,
+                self.employee,
+            )
+            if branch:
+                self.branch = branch
+                if kwargs.get('update_fields') is not None:
+                    kwargs['update_fields'] = set(kwargs['update_fields']) | {'branch'}
+        return super().save(*args, **kwargs)
+
     @property
     def display_category(self):
         if self.employee_id:

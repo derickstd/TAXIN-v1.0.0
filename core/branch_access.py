@@ -1,6 +1,6 @@
 from django.db.models import QuerySet
 
-from .models import Branch
+from .models import Branch, Company
 
 
 def has_company_wide_branch_access(user):
@@ -13,6 +13,23 @@ def get_taxman_branch(company_id):
     return Branch.objects.filter(
         company_id=company_id, name__iexact='TAXMAN',
     ).first()
+
+
+def get_taxman_branch_for_record(*sources):
+    for source in sources:
+        if source is None:
+            continue
+        company_id = getattr(source, 'company_id', None)
+        if not company_id and getattr(source, 'branch_id', None):
+            company_id = source.branch.company_id
+        branch = get_taxman_branch(company_id)
+        if branch:
+            return branch
+
+    if Company.objects.count() == 1:
+        company = Company.objects.only('pk').first()
+        return get_taxman_branch(company.pk)
+    return None
 
 
 def accessible_branches(user):

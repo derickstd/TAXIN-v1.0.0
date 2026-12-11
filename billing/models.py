@@ -77,6 +77,18 @@ class Invoice(models.Model):
         return f'{prefix}-{year}-{max_num + 1:04d}'
 
     def save(self, *args, **kwargs):
+        if self.branch_id is None:
+            from core.branch_access import get_taxman_branch_for_record
+
+            branch = get_taxman_branch_for_record(
+                self.job_card,
+                self.client,
+                self.created_by,
+            )
+            if branch:
+                self.branch = branch
+                if kwargs.get('update_fields') is not None:
+                    kwargs['update_fields'] = set(kwargs['update_fields']) | {'branch'}
         if not self.invoice_number:
             self.invoice_number = self.next_invoice_number(self.document_type, exclude_pk=self.pk)
         if not self.due_date:
@@ -184,6 +196,18 @@ class Payment(models.Model):
     def save(self, *args, **kwargs):
         if self.invoice_id:
             self.client_id = self.invoice.client_id
+        if self.branch_id is None:
+            from core.branch_access import get_taxman_branch_for_record
+
+            branch = get_taxman_branch_for_record(
+                self.invoice,
+                self.client,
+                self.received_by,
+            )
+            if branch:
+                self.branch = branch
+                if kwargs.get('update_fields') is not None:
+                    kwargs['update_fields'] = set(kwargs['update_fields']) | {'branch'}
         return super().save(*args, **kwargs)
 
     @property
@@ -253,6 +277,17 @@ class OtherIncome(models.Model):
             models.Index(fields=['-income_date']),
             models.Index(fields=['category']),
         ]
+
+    def save(self, *args, **kwargs):
+        if self.branch_id is None:
+            from core.branch_access import get_taxman_branch_for_record
+
+            branch = get_taxman_branch_for_record(self.recorded_by)
+            if branch:
+                self.branch = branch
+                if kwargs.get('update_fields') is not None:
+                    kwargs['update_fields'] = set(kwargs['update_fields']) | {'branch'}
+        return super().save(*args, **kwargs)
     
     def __str__(self):
         return f"{self.source_name} — UGX {self.amount:,.0f} ({self.income_date})"

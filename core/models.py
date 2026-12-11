@@ -80,6 +80,17 @@ class User(AbstractUser):
         Branch, null=True, blank=True, on_delete=models.SET_NULL, related_name='assigned_users',
     )
 
+    def save(self, *args, **kwargs):
+        if self.branch_id is None:
+            from core.branch_access import get_taxman_branch_for_record
+
+            branch = get_taxman_branch_for_record(self)
+            if branch:
+                self.branch = branch
+                if kwargs.get('update_fields') is not None:
+                    kwargs['update_fields'] = set(kwargs['update_fields']) | {'branch'}
+        return super().save(*args, **kwargs)
+
     def is_manager_or_admin(self):
         return self.is_superuser or self.role in ('manager', 'admin', 'ceo')
 

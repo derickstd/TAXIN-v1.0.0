@@ -152,6 +152,14 @@ class UnassignedTaxmanBranchTests(TestCase):
             company=self.company,
         )
 
+    def test_new_unassigned_user_uses_taxman_branch(self):
+        user = User.objects.create_user(
+            username='taxman-default-new-user',
+            password='pass1234',
+        )
+
+        self.assertEqual(user.branch_id, self.taxman.pk)
+
     def test_new_unassigned_clients_and_jobs_use_taxman_branch(self):
         client = Client.objects.create(
             full_name='Default Branch Client',
@@ -182,6 +190,84 @@ class UnassignedTaxmanBranchTests(TestCase):
         job.refresh_from_db()
         self.assertEqual(client.branch_id, self.taxman.pk)
         self.assertEqual(job.branch_id, self.taxman.pk)
+
+    def test_new_unassigned_financial_records_use_taxman_branch(self):
+        client = Client.objects.create(
+            full_name='Default Branch Financial Client',
+            phone_primary='+256700111227',
+            created_by=self.user,
+        )
+        Client.objects.filter(pk=client.pk).update(branch=None)
+        client.refresh_from_db()
+
+        invoice = Invoice.objects.create(
+            client=client,
+            due_date=date(2026, 12, 31),
+        )
+        payment = Payment.objects.create(
+            invoice=invoice,
+            amount=Decimal('100'),
+        )
+        income = OtherIncome.objects.create(
+            source_name='Default Branch Income',
+            amount=Decimal('100'),
+            income_date=date(2026, 12, 11),
+        )
+        expense = Expense.objects.create(
+            expense_date=date(2026, 12, 11),
+            description='Default Branch Expense',
+            amount=Decimal('100'),
+        )
+
+        for record in (invoice, payment, income, expense):
+            self.assertEqual(record.branch_id, self.taxman.pk)
+
+    def test_migration_backfills_remaining_unassigned_records(self):
+        orphan = User.objects.create_user(
+            username='orphan-branch-user',
+            password='pass1234',
+        )
+        client = Client.objects.create(
+            full_name='Orphan Branch Client',
+            phone_primary='+256700111228',
+            created_by=orphan,
+        )
+        job = JobCard.objects.create(client=client, created_by=orphan)
+        invoice = Invoice.objects.create(
+            client=client,
+            due_date=date(2026, 12, 31),
+            created_by=orphan,
+        )
+        payment = Payment.objects.create(
+            invoice=invoice,
+            amount=Decimal('100'),
+            received_by=orphan,
+        )
+        income = OtherIncome.objects.create(
+            source_name='Orphan Branch Income',
+            amount=Decimal('100'),
+            income_date=date(2026, 12, 11),
+            recorded_by=orphan,
+        )
+        expense = Expense.objects.create(
+            expense_date=date(2026, 12, 11),
+            description='Orphan Branch Expense',
+            amount=Decimal('100'),
+            created_by=orphan,
+        )
+
+        for record in (orphan, client, job, invoice, payment, income, expense):
+            record.__class__.objects.filter(pk=record.pk).update(branch=None)
+
+        migration = import_module(
+            'core.migrations.'
+            '0023_assign_remaining_unassigned_records_to_taxman',
+        )
+        migration.assign_remaining_unassigned_records(apps, None)
+
+        for record in (orphan, client, job, invoice, payment, income, expense):
+            record.refresh_from_db()
+            self.assertEqual(record.branch_id, self.taxman.pk)
 
 
 class LogoutViewTests(TestCase):
